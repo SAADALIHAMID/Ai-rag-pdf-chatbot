@@ -1,39 +1,43 @@
 import React from 'react';
-import { 
-  ShieldCheck, 
-  Cpu, 
-  Database, 
-  Layers, 
-  Zap, 
+import {
+  ShieldCheck,
   ChevronDown,
   BookOpen,
   PanelLeftClose,
   PanelLeft,
   Github,
-  Sparkles,
-  ExternalLink
 } from 'lucide-react';
 
-export default function Header({ 
-  backendHealth, 
-  activeDoc, 
-  documents, 
-  onSelectDoc, 
-  isSidebarOpen, 
-  onToggleSidebar 
+export default function Header({
+  backendHealth,
+  activeDoc,
+  documents,
+  documentsLoading,
+  onSelectDoc,
+  isSidebarOpen,
+  onToggleSidebar
 }) {
   const isHealthy = backendHealth?.status === 'healthy';
-  const selectedDocObj = documents?.find((d) => d.doc_id === activeDoc);
+  const healthLabel =
+    backendHealth == null ? 'Connecting…' : isHealthy ? 'Backend online' : 'Backend offline';
+  const healthDot =
+    backendHealth == null
+      ? 'bg-slate-400 animate-pulse'
+      : isHealthy
+        ? 'bg-emerald-500'
+        : 'bg-rose-500';
 
   return (
-    <header className="h-15 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between select-none relative z-30 shadow-xs">
+    <header className="h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between select-none relative z-30 shadow-sm">
       
       {/* Left: Brand & Sidebar Toggle */}
       <div className="flex items-center space-x-3.5">
         <button
+          type="button"
           onClick={onToggleSidebar}
-          title={isSidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-          className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 transition-all border border-transparent hover:border-slate-200"
+          aria-label={isSidebarOpen ? 'Collapse documents panel' : 'Expand documents panel'}
+          aria-expanded={isSidebarOpen}
+          className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 transition-all border border-transparent hover:border-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
         >
           {isSidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeft className="w-4 h-4" />}
         </button>
@@ -63,17 +67,34 @@ export default function Header({
         </div>
       </div>
 
-      {/* Right: Document Quick Selector & Actions */}
+      {/* Right: Backend Health, Document Quick Selector & Actions */}
       <div className="flex items-center space-x-2.5">
-        
+
+        {/* Backend health — was computed but never displayed */}
+        <span
+          aria-live="polite"
+          className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600"
+        >
+          <span className={`w-1.5 h-1.5 rounded-full ${healthDot}`} />
+          {healthLabel}
+        </span>
+
         {/* Document Switcher Dropdown */}
         <div className="relative">
+          <label htmlFor="active-document-select" className="sr-only">
+            Select active document
+          </label>
           <select
+            id="active-document-select"
             value={activeDoc || ''}
             onChange={(e) => onSelectDoc(e.target.value)}
-            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer max-w-[180px] sm:max-w-[260px] truncate transition-colors shadow-2xs"
+            disabled={documentsLoading}
+            aria-label="Select active document"
+            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[180px] sm:max-w-[260px] truncate transition-colors shadow-sm"
           >
-            {documents && documents.length > 0 ? (
+            {documentsLoading ? (
+              <option value="">Loading documents…</option>
+            ) : documents && documents.length > 0 ? (
               documents.map((doc) => (
                 <option key={doc.doc_id} value={doc.doc_id}>
                   {doc.filename} ({doc.chunk_count || 0} chunks)
@@ -92,7 +113,7 @@ export default function Header({
           href="https://github.com"
           target="_blank"
           rel="noreferrer"
-          className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition-all shadow-xs"
+          className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition-all shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
         >
           <Github className="w-3.5 h-3.5" />
           <span>GitHub</span>

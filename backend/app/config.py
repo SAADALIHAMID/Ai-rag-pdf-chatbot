@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     
     # Embedding & Reranker Local Models (Ultra-lightweight for 512MB RAM cloud instances)
     EMBEDDING_MODEL_NAME: str = "sentence-transformers/all-MiniLM-L6-v2"
+    # NOTE: declared but NO CrossEncoder model is ever loaded — the reranker
+    # in app/reranker.py is lexical keyword-overlap scoring only. Kept for
+    # reference until a real neural reranker is wired in (Saad's decision).
     RERANKER_MODEL_NAME: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     
     # Chunking Configuration
@@ -47,6 +50,14 @@ class Settings(BaseSettings):
     TOP_K_DENSE: int = 10
     TOP_K_SPARSE: int = 10
     TOP_K_RERANK: int = 3
+
+    # Document Summary (Phase 1) Configuration
+    SUMMARY_CACHE_DIR: Path = BASE_DIR / "data" / "summaries"
+    # Map step: pack chunk text into groups of at most this many chars.
+    SUMMARY_MAP_GROUP_CHARS: int = 6000
+    # Map step: at most this many groups per summary (extra chunks are
+    # evenly sampled across the document so coverage stays whole-doc).
+    SUMMARY_MAX_MAP_GROUPS: int = 12
     
     # Strict Guardrail System Prompt
     STRICT_PROMPT_TEMPLATE: str = """SYSTEM INSTRUCTION:
@@ -58,6 +69,7 @@ STRICT LAWS:
 3. NO HALLUCINATION: Do not synthesize assumptions or educated guesses. If context is partial, answer only what is explicitly written.
 4. CITATION: Mention the relevant section or quote from the context if available.
 5. TEMPORAL & ENTITY PRECISION: Pay meticulous attention to dates, years, versions, and numeric figures. If the user asks about a specific timeframe or year (e.g. 2024, 2029) or a specific version/model code, and the context only mentions an adjacent or different timeframe (e.g. 2023, 2026) or version, NEVER substitute or guess. Treat the requested timeframe or entity as absent and reply with the ABSENCE RULE.
+6. EXACT NUMBERS & DURATIONS: Quote dates, durations and numbers EXACTLY as written in the context; never convert a date range into a qualitative duration (for example never write 'several years' for a dated range).
 
 [CONTEXT START]
 {context}
@@ -81,3 +93,4 @@ settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
 settings.CHROMA_PERSIST_DIR.mkdir(parents=True, exist_ok=True)
 settings.CACHE_DIR.mkdir(parents=True, exist_ok=True)
 settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+settings.SUMMARY_CACHE_DIR.mkdir(parents=True, exist_ok=True)

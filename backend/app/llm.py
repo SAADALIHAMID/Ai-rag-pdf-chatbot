@@ -37,19 +37,71 @@ class GroqLLMClient:
         )
         return prompt
 
+    def complete(
+        self,
+        messages: List[Dict[str, str]],
+        max_tokens: int = 1024,
+        temperature: float = 0.1,
+    ) -> str:
+        """
+        Single non-streaming completion via the configured Groq model.
+        Used by the summarizer (and later agents) — raises RuntimeError
+        when no API key is configured, so callers can map it to a 503.
+
+        Reasoning-model note: gpt-oss-120b spends a large share of the
+        token budget on reasoning tokens (measured ~500 on a summary call).
+        If a call returns empty content with finish_reason "length", the
+        budget ran out before any content token was emitted — retry once
+        with double the budget instead of returning an empty string.
+        """
+        client = self.get_client()
+        if client is None:
+            raise RuntimeError(
+                "GROQ_API_KEY is not configured. Add it to the .env file."
+            )
+        budget = max_tokens
+        for _attempt in range(2):
+            chat_completion = client.chat.completions.create(
+                messages=messages,
+                model=settings.GROQ_MODEL,
+                temperature=temperature,
+                max_tokens=budget,
+                stream=False,
+            )
+            choice = chat_completion.choices[0]
+            content = (choice.message.content or "").strip()
+            if content:
+                return content
+            if choice.finish_reason == "length" and budget < 4096:
+                logger.warning(
+                    "Groq returned empty content (finish=length, budget=%s); "
+                    "retrying with %s",
+                    budget,
+                    budget * 2,
+                )
+                budget *= 2
+                continue
+            raise RuntimeError("Groq returned an empty response.")
+        raise RuntimeError("Groq returned an empty response.")
+
     async def stream_answer(
         self,
         query: str,
         top_chunks: List[Dict[str, Any]]
     ) -> AsyncGenerator[str, None]:
         """
-        Streams response tokens in real-time from Groq API using Llama-3.3-70b-versatile.
+        Streams response tokens in real-time from the configured Groq model.
         Strictly obeys the absence rule and guardrail prompt, with conversational greeting handling.
         """
         # Conversational Greeting Handler: If user sends a greeting, reply politely instead of absence refusal
         clean_q = query.strip().lower()
         greetings = {"hi", "hy", "hello", "hey", "salam", "assalam o alaikum", "aoa", "greetings", "good morning", "good evening", "who are you", "help", "what can you do"}
-        if clean_q in greetings or (len(clean_q.split()) <= 2 and any(clean_q.startswith(g) for g in ["hi", "hy", "hello", "hey", "salam"])):
+        # Whole-word match only: the FIRST word must be a greeting word, or the
+        # whole query must be a greeting phrase. Prefix matching broke real
+        # queries such as "history" / "hybrid" ("hi"/"hy" prefix).
+        greeting_words = {"hi", "hy", "hello", "hey", "salam", "aoa", "greetings"}
+        first_word = clean_q.split(" ", 1)[0].strip(".,!?") if clean_q else ""
+        if clean_q in greetings or first_word in greeting_words:
             doc_name = top_chunks[0].get("filename") if top_chunks else "your document"
             greeting_msg = (
                 f"Hello! 👋 I am your Document AI Assistant, operating under strict mathematical fact-grounding.\n\n"
@@ -82,20 +134,28 @@ class GroqLLMClient:
                     yield word + " "
                     await asyncio.sleep(0.01)
 
-            reminder = "\n\n👉 *Please add your free `GROQ_API_KEY` into the `.env` file to enable live Groq Llama-3.3-70b streaming responses!*"
+            reminder = "\n\n👉 *Please add your free `GROQ_API_KEY` into the `.env` file to enable live Groq streaming responses!*"
             yield reminder
             return
 
         prompt = self.format_prompt(query, top_chunks)
 
+        # Send the guardrail instruction as a separate system-role message
+        # instead of bundling instruction + context into one user message.
+        # STRICT_PROMPT_TEMPLATE starts with the system instruction and laws;
+        # everything from "[CONTEXT START]" on is the user-visible context.
+        if "[CONTEXT START]" in prompt:
+            system_prompt, _, user_prompt = prompt.partition("[CONTEXT START]")
+            messages = [
+                {"role": "system", "content": system_prompt.strip()},
+                {"role": "user", "content": "[CONTEXT START]" + user_prompt},
+            ]
+        else:
+            messages = [{"role": "user", "content": prompt}]
+
         try:
             chat_completion = client.chat.completions.create(
-                messages=[
-                    {
-                        "role": "user",
-                        "content": prompt,
-                    }
-                ],
+                messages=messages,
                 model=settings.GROQ_MODEL,
                 temperature=0.1,  # Low temperature for strict factual grounding & zero hallucination
                 max_tokens=2048,

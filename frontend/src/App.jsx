@@ -3,28 +3,42 @@ import Header from './components/Header';
 import FileUploader from './components/FileUploader';
 import ChatWindow from './components/ChatWindow';
 import CitationDrawer from './components/CitationDrawer';
+import SummaryPanel from './components/SummaryPanel';
 import { initSession, checkHealth, fetchDocuments } from './services/api';
 
 export default function App() {
   const [backendHealth, setBackendHealth] = useState(null);
   const [documents, setDocuments] = useState([]);
+  // True until the first fetchDocuments() resolves, so the UI can tell
+  // "still loading" apart from "loaded and empty" (no flicker).
+  const [documentsLoading, setDocumentsLoading] = useState(true);
   const [activeDoc, setActiveDoc] = useState(null);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  // On small screens the sidebar starts closed so the chat is visible;
+  // on desktop it starts open.
+  const [isSidebarOpen, setIsSidebarOpen] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1024
+  );
   const [citationModal, setCitationModal] = useState({
     isOpen: false,
     sources: [],
     retrievalTime: null,
   });
+  // Document whose summary panel is open (null = closed).
+  const [summaryDoc, setSummaryDoc] = useState(null);
 
   const loadInitialData = async () => {
     await initSession();
     const health = await checkHealth();
     setBackendHealth(health);
 
-    const docsResp = await fetchDocuments();
-    setDocuments(docsResp.documents || []);
-    if (docsResp.documents && docsResp.documents.length > 0) {
-      setActiveDoc((prev) => prev || docsResp.documents[0].doc_id);
+    try {
+      const docsResp = await fetchDocuments();
+      setDocuments(docsResp.documents || []);
+      if (docsResp.documents && docsResp.documents.length > 0) {
+        setActiveDoc((prev) => prev || docsResp.documents[0].doc_id);
+      }
+    } finally {
+      setDocumentsLoading(false);
     }
   };
 
@@ -76,6 +90,7 @@ export default function App() {
         backendHealth={backendHealth}
         activeDoc={activeDoc}
         documents={documents}
+        documentsLoading={documentsLoading}
         onSelectDoc={setActiveDoc}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
@@ -83,13 +98,26 @@ export default function App() {
 
       {/* Main Full-Viewport Workstation Area */}
       <div className="flex-1 flex overflow-hidden p-3 sm:p-4 gap-3.5 relative z-10">
-        
-        {/* Left Column: Document Ingestion, State & Vector Store Indexes */}
+
+        {/* Mobile sidebar backdrop — closes the overlay panel */}
+        {isSidebarOpen && (
+          <button
+            type="button"
+            aria-label="Close documents panel"
+            onClick={() => setIsSidebarOpen(false)}
+            className="fixed inset-0 z-30 bg-slate-900/40 lg:hidden"
+          />
+        )}
+
+        {/* Left Column: Document Ingestion, State & Vector Store Indexes.
+            Desktop: inline column that collapses to zero width.
+            Mobile: slide-over panel above the chat (chat stays usable). */}
         <aside
+          aria-label="Documents panel"
           className={`transition-all duration-300 ease-in-out flex flex-col gap-3.5 ${
-            isSidebarOpen 
-              ? 'w-80 lg:w-[350px] shrink-0' 
-              : 'w-0 -ml-4 opacity-0 pointer-events-none'
+            isSidebarOpen
+              ? 'w-80 lg:w-[350px] shrink-0 max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 max-lg:w-[86vw] max-lg:max-w-[340px] max-lg:bg-slate-50 max-lg:p-3 max-lg:shadow-2xl'
+              : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
           <FileUploader
@@ -97,6 +125,8 @@ export default function App() {
             activeDoc={activeDoc}
             onSelectDoc={setActiveDoc}
             documents={documents}
+            documentsLoading={documentsLoading}
+            onSummarize={setSummaryDoc}
           />
         </aside>
 
@@ -108,6 +138,7 @@ export default function App() {
             onOpenCitations={handleOpenCitations}
             isSidebarOpen={isSidebarOpen}
             onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
+            onSummarize={setSummaryDoc}
           />
         </main>
       </div>
@@ -119,6 +150,11 @@ export default function App() {
         sources={citationModal.sources}
         retrievalTime={citationModal.retrievalTime}
       />
+
+      {/* Document Summary slide-over panel */}
+      {summaryDoc && (
+        <SummaryPanel doc={summaryDoc} onClose={() => setSummaryDoc(null)} />
+      )}
     </div>
   );
 }

@@ -1,9 +1,11 @@
 import os
+import re
 import uuid
 import json
 import time
 import asyncio
 import logging
+from pathlib import Path
 from typing import Optional, List
 from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,7 +13,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sse_starlette.sse import EventSourceResponse
 
 from app.config import settings
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse
+from app.summarizer import (
+    generate_summary,
+    get_cached_summary,
+    delete_cached_summaries,
+    DocumentNotFoundError,
+    SummaryNotGeneratedError,
+)
 from app.parser import calculate_md5
 from app.embeddings import embedding_engine
 from app.vectorstore import vector_store
@@ -28,6 +37,17 @@ from app.celery_app import (
 # Logging configuration
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("rag_fastapi")
+
+# Upload size limit: must match the gateway multer limit (20 MB) and the
+# frontend check in FileUploader.jsx. Change all three together.
+MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024
+
+
+def _safe_filename(filename: str) -> str:
+    """Strip directory components and allowlist characters (path traversal fix)."""
+    base = Path(filename or "uploaded_document").name
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    return safe or "uploaded_document"
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -103,6 +123,12 @@ async def upload_document(
     if not contents:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
+    if len(contents) > MAX_UPLOAD_SIZE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="File too large. Maximum upload size is 20 MB.",
+        )
+
     # Step 5: MD5 Deduplication Check
     file_hash = calculate_md5(contents)
     cache_hit = vector_store.check_hash_exists(file_hash)
@@ -127,8 +153,9 @@ async def upload_document(
     doc_id = f"doc_{uuid.uuid4().hex[:8]}"
     task_id = f"task_{uuid.uuid4().hex[:12]}"
 
-    # Save to disk buffer
-    file_path = settings.UPLOAD_DIR / f"{doc_id}_{filename}"
+    # Save to disk buffer (sanitized filename: no directory components,
+    # allowlisted characters only — prevents path traversal via file.filename)
+    file_path = settings.UPLOAD_DIR / f"{doc_id}_{_safe_filename(filename)}"
     with open(file_path, "wb") as f:
         f.write(contents)
 
@@ -213,7 +240,7 @@ async def query_document(request: QueryRequest):
     """
     Online Querying Pipeline:
     1. Hybrid Search: Dense Vector (ChromaDB) + Sparse (BM25) -> Top 20 Candidates
-    2. Precision Reranking: Cross-Encoder -> Top 3 verified chunks
+    2. Hybrid Relevance Reranking -> Top 3 verified chunks
     3. LLM Response: Stream tokens via SSE using Groq API and strict guardrail prompt
     """
     query_text = request.query.strip()
@@ -221,9 +248,13 @@ async def query_document(request: QueryRequest):
         raise HTTPException(status_code=400, detail="Query cannot be empty.")
 
     clean_q = query_text.lower()
-    is_greeting = any(clean_q.startswith(g) or clean_q == g for g in [
-        "hy", "hi", "hello", "hey", "salam", "assalam", "halo", "kaise ho", "kya haal", "good morning", "good evening", "who are you"
-    ])
+    # Whole-word greeting match only: the FIRST word must be a greeting word
+    # (or the whole query must be a greeting phrase). Prefix matching broke
+    # real queries such as "history" / "hybrid" ("hi"/"hy" prefix).
+    GREETING_WORDS = {"hy", "hi", "hello", "hey", "salam", "assalam", "halo"}
+    GREETING_PHRASES = {"kaise ho", "kya haal", "good morning", "good evening", "who are you"}
+    _first_words = re.findall(r"[a-z]+", clean_q)
+    is_greeting = (bool(_first_words) and _first_words[0] in GREETING_WORDS) or clean_q in GREETING_PHRASES
     has_docs = bool(vector_store.get_all_documents())
 
     if is_greeting or not has_docs:
@@ -246,7 +277,7 @@ async def query_document(request: QueryRequest):
         # Step 6: Hybrid Search Retrieval (Top 20 candidates)
         candidates = hybrid_retriever.retrieve(query=query_text, doc_id=request.doc_id)
 
-        # Step 7: Cross-Encoder Precision Reranking (Top 3 chunks)
+        # Step 7: Hybrid Relevance Reranking (Top 3 chunks)
         top_3_chunks = reranker.rerank(query=query_text, candidates=candidates, top_k=settings.TOP_K_RERANK)
     except Exception as e:
         logger.error(f"Error during retrieval/reranking: {e}", exc_info=True)
@@ -308,12 +339,48 @@ async def list_documents():
     docs = vector_store.get_all_documents()
     return {"documents": docs, "total": len(docs)}
 
+@app.post("/api/documents/{doc_id}/summary", response_model=SummaryResponse)
+async def create_document_summary(doc_id: str, request: SummaryRequest = SummaryRequest()):
+    """Generate (or return the cached) structured summary for a document.
+
+    detail="short": TL;DR + 5 key points.
+    detail="detailed": short + numbers/dates + action items.
+    force=true ignores the cache and regenerates.
+    Map-reduce over the document's stored ChromaDB chunks; the result is
+    cached as a JSON file so repeat requests cost no LLM call.
+    """
+    if request.detail not in ("short", "detailed"):
+        raise HTTPException(status_code=400, detail="detail must be 'short' or 'detailed'.")
+    try:
+        result = await generate_summary(doc_id, detail=request.detail, force=request.force)
+    except DocumentNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except RuntimeError as e:
+        # GROQ_API_KEY missing (llm_client.complete raises RuntimeError)
+        raise HTTPException(status_code=503, detail=str(e))
+    except Exception as e:
+        logger.error(f"Summary generation failed for {doc_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Summary generation failed: {e}")
+    return SummaryResponse(**result)
+
+@app.get("/api/documents/{doc_id}/summary", response_model=SummaryResponse)
+async def read_document_summary(doc_id: str, detail: str = "short"):
+    """Return a previously generated summary (404 if none exists yet)."""
+    if detail not in ("short", "detailed"):
+        raise HTTPException(status_code=400, detail="detail must be 'short' or 'detailed'.")
+    try:
+        result = get_cached_summary(doc_id, detail=detail)
+    except SummaryNotGeneratedError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return SummaryResponse(**result)
+
 @app.delete("/api/documents/{doc_id}")
 async def delete_document(doc_id: str):
     """Delete a document and its chunks from ChromaDB."""
     try:
         vector_store.collection.delete(where={"doc_id": doc_id})
         hybrid_retriever.update_bm25_index()
+        delete_cached_summaries(doc_id)
         return {"status": "success", "message": f"Document {doc_id} deleted."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
