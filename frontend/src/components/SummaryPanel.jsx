@@ -95,9 +95,9 @@ export default function SummaryPanel({ doc, onClose }) {
         type="button"
         aria-label="Close summary panel"
         onClick={onClose}
-        className="absolute inset-0 bg-slate-900/40"
+        className="absolute inset-0 z-0 bg-slate-900/40"
       />
-      <aside className="relative w-full max-w-md h-full bg-white shadow-2xl flex flex-col overflow-hidden">
+      <aside className="relative z-10 w-full max-w-md h-full bg-white shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-3 shrink-0">
           <div className="flex items-start space-x-2.5 min-w-0">
@@ -131,7 +131,10 @@ export default function SummaryPanel({ doc, onClose }) {
                 type="button"
                 role="tab"
                 aria-selected={detail === level}
-                onClick={() => setDetail(level)}
+                // Stop the click here so it can never bubble up to a
+                // backdrop/close handler — a tab click must only switch
+                // the summary length, never close the panel.
+                onClick={(e) => { e.stopPropagation(); setDetail(level); }}
                 className={`px-3 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   detail === level ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'
                 }`}

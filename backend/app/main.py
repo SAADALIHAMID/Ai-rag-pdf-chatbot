@@ -89,7 +89,7 @@ async def root():
         "status": "online",
         "service": "Ultra-Fast Fact-Grounding RAG Engine",
         "docs": "/docs",
-        "health": "/api/health"
+        "health": "/health"
     }
 
 @app.get("/api/session")
@@ -97,6 +97,7 @@ async def get_session():
     return {"token": "session-active", "status": "authenticated"}
 
 @app.get("/api/health")
+@app.get("/health")
 async def health():
     return {
         "status": "healthy",
