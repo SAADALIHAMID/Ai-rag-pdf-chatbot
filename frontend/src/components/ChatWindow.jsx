@@ -1,21 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { 
-  Send, 
-  Sparkles, 
-  ShieldCheck, 
-  Trash2, 
-  Layers, 
-  Zap, 
-  Mic, 
-  MicOff, 
-  Volume2, 
-  VolumeX, 
-  BookOpen, 
+import {
+  Sparkles,
+  Trash2,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  BookOpen,
   ArrowUp,
-  FileSearch,
-  CheckCircle,
-  HelpCircle,
-  Info
 } from 'lucide-react';
 import MessageItem from './MessageItem';
 import { streamQuery } from '../services/api';
@@ -52,12 +44,12 @@ const HERO_PROMPT_CARDS = [
   }
 ];
 
-export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }) {
+export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, onSummarize }) {
   const [messages, setMessages] = useState([
     {
       id: 'welcome',
       role: 'assistant',
-      content: "Welcome to DocuMind AI. I operate under strict mathematical fact-grounding: every claim is verified against your uploaded document via Cross-Encoder reranking. Ask me any question or click a suggestion below to begin.",
+      content: "Welcome to DocuMind AI. I operate under strict fact-grounding: every claim is verified against your uploaded document via hybrid retrieval and Hybrid Relevance Reranking. Ask me any question or click a suggestion below to begin.",
       sources: [],
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     }
@@ -84,7 +76,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
       {
         id: 'welcome',
         role: 'assistant',
-        content: `Chat session reset. Ready to answer questions on **${activeDocName}**.`,
+        content: `Chat session reset. Ready to answer questions on ${activeDocName}.`,
         sources: [],
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       }
@@ -140,28 +132,44 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
         sources: [],
         retrievalTime: null,
         isStreaming: true,
+        // 'retrieving' until the first token arrives, then 'streaming',
+        // then 'done'. The chat shows a distinct retrieval state instead
+        // of silence while the ~5s retrieval runs.
+        status: 'retrieving',
         timestamp: timeNow,
       }
     ]);
 
     setIsStreaming(true);
 
-    try {
-      let accumulatedAnswer = '';
-      let verifiedSources = [];
+    // Token rendering is flushed through requestAnimationFrame: one state
+    // update per animation frame at most, so tokens visibly stream in
+    // word-by-word instead of arriving in one batched jump.
+    let accumulatedAnswer = '';
+    let verifiedSources = [];
+    let rafId = 0;
+    const scheduleFlush = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const text = accumulatedAnswer;
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMessageId
+              ? { ...msg, content: text, status: 'streaming' }
+              : msg
+          )
+        );
+      });
+    };
 
+    try {
       await streamQuery(
         queryToSend,
         activeDoc,
         (token) => {
           accumulatedAnswer += token;
-          setMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === assistantMessageId
-                ? { ...msg, content: accumulatedAnswer }
-                : msg
-            )
-          );
+          scheduleFlush();
         },
         (sources, retrievalTime) => {
           verifiedSources = sources || [];
@@ -178,11 +186,15 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
           );
         },
         () => {
+          // Flush any tokens still queued in the animation frame, then
+          // mark the answer complete.
+          cancelAnimationFrame(rafId);
+          rafId = 0;
           setIsStreaming(false);
           setMessages((prev) =>
             prev.map((msg) =>
               msg.id === assistantMessageId
-                ? { ...msg, isStreaming: false }
+                ? { ...msg, content: accumulatedAnswer, isStreaming: false, status: 'done' }
                 : msg
             )
           );
@@ -194,6 +206,8 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
       );
     } catch (err) {
       console.error('Chat query stream error:', err);
+      cancelAnimationFrame(rafId);
+      rafId = 0;
       setMessages((prev) =>
         prev.map((msg) =>
           msg.id === assistantMessageId
@@ -201,6 +215,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
                 ...msg,
                 content: `Error retrieving response: ${err.message}`,
                 isStreaming: false,
+                status: 'done',
               }
             : msg
         )
@@ -231,22 +246,40 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
 
         <div className="flex items-center space-x-3 shrink-0">
           <button
+            type="button"
+            onClick={() => {
+              if (onSummarize && activeDoc) {
+                onSummarize({ doc_id: activeDoc, filename: activeDocName });
+              }
+            }}
+            disabled={!activeDoc}
+            aria-label="Summarize the active document"
+            className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Summary</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsAutoVoiceEnabled(!isAutoVoiceEnabled)}
-            className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all ${
+            aria-label={isAutoVoiceEnabled ? 'Turn off auto-read aloud' : 'Turn on auto-read aloud'}
+            aria-pressed={isAutoVoiceEnabled}
+            className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
               isAutoVoiceEnabled
                 ? 'bg-indigo-100 text-indigo-700'
                 : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'
             }`}
-            title="Auto-read aloud response"
           >
             {isAutoVoiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">Voice Speech</span>
           </button>
 
           <button
+            type="button"
             onClick={handleClearHistory}
-            className="flex items-center space-x-1 text-slate-400 hover:text-rose-600 text-[11px] font-medium transition-colors"
-            title="Clear Chat History"
+            aria-label="Clear chat history"
+            className="flex items-center space-x-1 text-slate-400 hover:text-rose-600 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg px-1 py-0.5"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Clear Chat</span>
@@ -261,23 +294,25 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
         {messages.length === 1 && (
           <div className="max-w-3xl mx-auto my-6 space-y-6">
             <div className="text-center space-y-2">
-              <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center mx-auto shadow-xs">
+              <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center mx-auto shadow-sm">
                 <Sparkles className="w-5 h-5" />
               </div>
               <h3 className="text-base font-bold text-slate-900 tracking-tight">
                 Grounded Document Intelligence
               </h3>
               <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                Every claim is verified against your document via BM25 hybrid vector retrieval and Cross-Encoder reranking.
+                Every claim is verified against your document via BM25 hybrid vector retrieval and Hybrid Relevance Reranking.
               </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {HERO_PROMPT_CARDS.map((card, i) => (
-                <div
+                <button
                   key={i}
+                  type="button"
                   onClick={() => handleSend(card.prompt)}
-                  className="p-4 rounded-xl border border-slate-200/90 bg-white hover:bg-indigo-50/30 hover:border-indigo-400 transition-all duration-200 cursor-pointer shadow-2xs group flex flex-col justify-between"
+                  aria-label={`${card.title}: ${card.prompt}`}
+                  className="p-4 rounded-xl border border-slate-200/90 bg-white hover:bg-indigo-50/30 hover:border-indigo-400 transition-all duration-200 shadow-sm group flex flex-col justify-between text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <div className="flex items-start justify-between mb-2">
                     <span className="text-base">{card.icon}</span>
@@ -293,7 +328,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
                       {card.prompt}
                     </p>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -315,11 +350,11 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
       <div className="p-4 border-t border-slate-100 bg-white shrink-0">
         <div className="max-w-4xl mx-auto">
           <div className={`relative flex items-center bg-slate-50 border rounded-2xl transition-all duration-200 ${
-            isListening 
-              ? 'border-indigo-500 ring-4 ring-indigo-50 bg-indigo-50/40' 
-              : 'border-slate-300/90 focus-within:border-indigo-500 focus-within:ring-4 focus-within:ring-indigo-50 focus-within:bg-white shadow-2xs'
+            isListening
+              ? 'border-indigo-500 ring-4 ring-indigo-50 bg-indigo-50/40'
+              : 'border-slate-300/90 focus-within:border-indigo-500 focus-within:ring-4 focus-within:ring-indigo-50 focus-within:bg-white shadow-sm'
           }`}>
-            
+
             {/* Input field */}
             <textarea
               ref={inputRef}
@@ -328,19 +363,21 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
               onChange={(e) => setInputQuery(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={isListening ? "Listening... speak now" : `Ask any question about ${activeDocName}...`}
+              aria-label={`Ask any question about ${activeDocName}`}
               disabled={isStreaming}
-              className="w-full bg-transparent text-slate-800 placeholder-slate-400 text-xs sm:text-sm pl-4.5 pr-24 py-3.5 focus:outline-none resize-none max-h-32"
+              className="w-full bg-transparent text-slate-800 placeholder-slate-400 text-xs sm:text-sm pl-4 pr-24 py-3.5 focus:outline-none resize-none max-h-32"
             />
 
             {/* Action Buttons */}
             <div className="absolute right-2.5 flex items-center space-x-1.5">
-              
+
               {/* Mic Speech Button */}
               <button
                 type="button"
                 onClick={handleToggleVoice}
-                title={isListening ? "Stop Listening" : "Speak Query"}
-                className={`p-2 rounded-xl transition-all ${
+                aria-label={isListening ? 'Stop listening' : 'Speak your query'}
+                aria-pressed={isListening}
+                className={`p-2 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   isListening
                     ? 'bg-rose-500 text-white animate-pulse'
                     : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-200/60'
@@ -354,9 +391,10 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName }
                 type="button"
                 onClick={() => handleSend()}
                 disabled={!inputQuery.trim() || isStreaming}
-                className={`p-2 rounded-xl transition-all ${
+                aria-label="Send question"
+                className={`p-2 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   inputQuery.trim() && !isStreaming
-                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
                     : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                 }`}
               >

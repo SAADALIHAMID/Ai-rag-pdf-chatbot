@@ -51,6 +51,38 @@ export async function fetchDocuments() {
   }
 }
 
+export async function fetchSummary(docId, detail = "short") {
+  try {
+    const res = await fetch(`${API_BASE}/documents/${docId}/summary?detail=${detail}`, {
+      headers: getAuthHeaders(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error("Failed to fetch summary");
+    return await res.json();
+  } catch (err) {
+    console.error("fetchSummary error:", err);
+    throw err;
+  }
+}
+
+export async function requestSummary(docId, detail = "short", force = false) {
+  const res = await fetch(`${API_BASE}/documents/${docId}/summary`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ detail, force }),
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Summary generation failed");
+  }
+
+  return await res.json();
+}
+
 export async function deleteDocument(docId) {
   try {
     const res = await fetch(`${API_BASE}/documents/${docId}`, {
@@ -191,6 +223,16 @@ export async function streamQuery(query, docId, arg3, arg4, arg5, arg6) {
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
 
+    // The gateway emits a "done" event AND the reader ends afterwards;
+    // fire onDone at most once so callers (streaming state, voice
+    // playback) don't run twice for one answer.
+    let doneFired = false;
+    const fireDone = (totalTime) => {
+      if (doneFired) return;
+      doneFired = true;
+      if (onDone) onDone(totalTime);
+    };
+
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -216,8 +258,8 @@ export async function streamQuery(query, docId, arg3, arg4, arg5, arg6) {
               onSources(data.sources, data.retrieval_time);
             } else if (currentEvent === "token" && onToken) {
               onToken(data.token);
-            } else if (currentEvent === "done" && onDone) {
-              onDone(data.total_time);
+            } else if (currentEvent === "done") {
+              fireDone(data.total_time);
             }
           } catch (e) {
             console.error("JSON parse error on SSE data:", e, rawData);
@@ -226,7 +268,7 @@ export async function streamQuery(query, docId, arg3, arg4, arg5, arg6) {
       }
     }
 
-    if (onDone) onDone();
+    fireDone();
   } catch (err) {
     console.error("streamQuery error:", err);
     if (onError) onError(err);

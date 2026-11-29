@@ -47,11 +47,11 @@ export default function MessageItem({ message, onOpenCitations }) {
         {/* Avatar Badge */}
         <div className="shrink-0 mt-0.5">
           {isUser ? (
-            <div className="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center shadow-xs font-semibold text-xs">
+            <div className="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center shadow-sm font-semibold text-xs">
               <User className="w-4 h-4" />
             </div>
           ) : (
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-indigo-700 text-white flex items-center justify-center shadow-xs">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-indigo-700 text-white flex items-center justify-center shadow-sm">
               <Bot className="w-4 h-4" />
             </div>
           )}
@@ -67,7 +67,7 @@ export default function MessageItem({ message, onOpenCitations }) {
             </span>
             {message.timestamp && <span>{message.timestamp}</span>}
             {message.retrievalTime && (
-              <span className="text-[10px] font-mono font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.2 rounded-md border border-indigo-200/70">
+              <span className="text-[10px] font-mono font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200/70">
                 {message.retrievalTime}s latency
               </span>
             )}
@@ -77,50 +77,75 @@ export default function MessageItem({ message, onOpenCitations }) {
           <div
             className={`p-4 sm:p-5 rounded-2xl text-xs sm:text-sm leading-relaxed ${
               isUser
-                ? 'bg-slate-900 text-white shadow-xs rounded-tr-xs'
-                : 'bg-white text-slate-800 border border-slate-200/90 shadow-2xs rounded-tl-xs'
+                ? 'bg-slate-900 text-white shadow-sm rounded-tr-sm'
+                : 'bg-white text-slate-800 border border-slate-200/90 shadow-sm rounded-tl-sm'
             }`}
           >
             {/* Answer Text */}
-            <div className="whitespace-pre-wrap break-words prose prose-slate max-w-none text-xs sm:text-sm">
+            <div className="whitespace-pre-wrap break-words max-w-none text-xs sm:text-sm">
               {message.content ? (
-                message.content
+                <>
+                  {message.content}
+                  {message.isStreaming && (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-2 h-4 ml-0.5 align-text-bottom bg-indigo-600 animate-pulse"
+                    />
+                  )}
+                </>
               ) : message.isStreaming ? (
-                <div className="flex items-center space-x-2 py-1 text-slate-400 text-xs">
-                  <span className="w-2 h-2 rounded-full bg-indigo-600 animate-ping" />
-                  <span className="font-medium text-slate-500">Cross-referencing text chunks...</span>
+                <div className="flex items-center space-x-2 py-1 text-slate-400 text-xs" aria-live="polite">
+                  <span className="flex space-x-1" aria-hidden="true">
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-bounce [animation-delay:150ms]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-bounce [animation-delay:300ms]" />
+                  </span>
+                  <span className="font-medium text-slate-500">
+                    {message.status === 'retrieving'
+                      ? 'Retrieving relevant chunks from your document…'
+                      : 'Generating answer…'}
+                  </span>
                 </div>
               ) : (
                 <span className="text-slate-400 italic">No content</span>
               )}
             </div>
 
-            {/* Citations Pill for AI Answers */}
-            {!isUser && hasSources && (
+            {/* Citations Pill for AI Answers + message actions.
+                Copy / read-aloud are available on every assistant message,
+                not only on ones that happened to return sources. */}
+            {!isUser && (hasSources || message.content) && (
               <div className="mt-3.5 pt-3 border-t border-slate-100 flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => onOpenCitations(message.sources, message.retrievalTime)}
-                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-all shadow-2xs group"
-                >
-                  <FileCheck className="w-3.5 h-3.5 text-emerald-600 group-hover:scale-110 transition-transform" />
-                  <span>Inspect {message.sources.length} Verified Sources</span>
-                  <ExternalLink className="w-3 h-3 text-emerald-600 opacity-60 ml-0.5" />
-                </button>
+                {hasSources ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCitations(message.sources, message.retrievalTime)}
+                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-all shadow-sm group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  >
+                    <FileCheck className="w-3.5 h-3.5 text-emerald-600 group-hover:scale-110 transition-transform" />
+                    <span>Inspect {message.sources.length} Verified Sources</span>
+                    <ExternalLink className="w-3 h-3 text-emerald-600 opacity-60 ml-0.5" />
+                  </button>
+                ) : (
+                  <span />
+                )}
 
                 {/* Actions: Copy & Audio */}
                 <div className="flex items-center space-x-1 text-slate-400">
                   <button
+                    type="button"
                     onClick={handleToggleSpeak}
-                    title={isSpeakingThis ? "Stop audio" : "Read aloud"}
-                    className="p-1.5 rounded-lg hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                    aria-label={isSpeakingThis ? 'Stop reading aloud' : 'Read response aloud'}
+                    aria-pressed={isSpeakingThis}
+                    className="p-1.5 rounded-lg hover:text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   >
                     {isSpeakingThis ? <VolumeX className="w-3.5 h-3.5 text-indigo-600" /> : <Volume2 className="w-3.5 h-3.5" />}
                   </button>
                   <button
+                    type="button"
                     onClick={handleCopy}
-                    title="Copy response"
-                    className="p-1.5 rounded-lg hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                    aria-label={copied ? 'Response copied' : 'Copy response'}
+                    className="p-1.5 rounded-lg hover:text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   >
                     {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   </button>

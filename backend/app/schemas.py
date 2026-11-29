@@ -45,3 +45,21 @@ class DocumentInfo(BaseModel):
     total_pages: int
     total_chunks: int
     created_at: str
+
+class SummaryRequest(BaseModel):
+    detail: str = Field("short", description="'short' (TL;DR + key points) or 'detailed' (+ numbers/dates + action items)")
+    force: bool = Field(False, description="True ignores the cache and regenerates the summary")
+
+class SummaryResponse(BaseModel):
+    doc_id: str
+    filename: str
+    detail: str
+    tldr: str
+    key_points: List[str] = Field(default_factory=list)
+    numbers_dates: List[str] = Field(default_factory=list)
+    action_items: List[str] = Field(default_factory=list)
+    chunk_count: int = 0
+    chunks_used: int = 0
+    model: str = ""
+    generated_at: str = ""
+    cached: bool = False

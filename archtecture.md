@@ -2,7 +2,7 @@
                     END-TO-END RAG ARCHITECTURE SPECIFICATION
 ================================================================================
 System Architecture: React.js + Node.js (Gateway) + FastAPI (AI Engine)
-Retrieval Engine   : Hybrid (ChromaDB Vector + BM25) + Cross-Encoder Reranker
+Retrieval Engine   : Hybrid (ChromaDB Vector + BM25) + Hybrid Relevance Reranking (lexical)
 LLM Inference      : Groq API / Local Ollama (Streaming SSE)
 Evaluation         : RAGAS Framework
 
@@ -92,9 +92,9 @@ STEP 6: HYBRID SEARCH RETRIEVAL (ONLINE QUERYING)
 STEP 7: LOCAL PRECISION FILTERING & RE-RANKING
 --------------------------------------------------------------------------------
 - Component Role : Noise Elimination & Precision Phase.
-- Model          : `cross-encoder/ms-marco-MiniLM-L-6-v2` (Local HuggingFace Cross-Encoder).
-- Execution Flow : Evaluates query-chunk pairs simultaneously through a deep self-attention cross-encoder network.
-- Precision Output: Filters out background noise from the Top-20 candidate set, passing ONLY the Top-3 highest-scoring, mathematically verified context chunks to the LLM.
+- Model          : None — lexical reranker only (keyword-overlap scoring + header bonus, via Reciprocal Rank Fusion). No neural Cross-Encoder model is loaded.
+- Execution Flow : Scores each candidate chunk by keyword overlap with the query plus a header bonus, then sorts by the combined score.
+- Precision Output: Filters out background noise from the Top-20 candidate set, passing ONLY the Top-3 highest-scoring context chunks to the LLM.
 
 --------------------------------------------------------------------------------
 STEP 8: GUARDRAILED GENERATION & RESPONSE STREAMING

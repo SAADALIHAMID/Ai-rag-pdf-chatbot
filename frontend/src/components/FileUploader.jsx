@@ -1,26 +1,24 @@
 import React, { useState, useRef } from 'react';
-import { 
-  UploadCloud, 
-  FileText, 
-  CheckCircle2, 
-  AlertCircle, 
-  Zap, 
+import {
+  UploadCloud,
+  FileText,
+  AlertCircle,
   Loader2,
-  Sparkles,
-  Layers,
   Database,
   Trash2,
-  FileCheck2,
-  Check,
-  FileType
+  Sparkles,
 } from 'lucide-react';
 import { uploadDocument, deleteDocument } from '../services/api';
 
-export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc, documents }) {
+export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc, documents, documentsLoading, onSummarize }) {
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [progressState, setProgressState] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
+  // Two-step delete: first click arms the confirm, second click deletes.
+  // Resets automatically so a stale armed state can't delete by accident.
+  const [pendingDeleteId, setPendingDeleteId] = useState(null);
+  const pendingDeleteTimer = useRef(null);
   const fileInputRef = useRef(null);
 
   const handleDragOver = (e) => {
@@ -92,6 +90,16 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
 
   const handleDelete = async (e, docId) => {
     e.stopPropagation();
+    // First click only arms the confirmation; the document is deleted
+    // only on the second click while armed.
+    if (pendingDeleteId !== docId) {
+      if (pendingDeleteTimer.current) clearTimeout(pendingDeleteTimer.current);
+      setPendingDeleteId(docId);
+      pendingDeleteTimer.current = setTimeout(() => setPendingDeleteId(null), 4000);
+      return;
+    }
+    if (pendingDeleteTimer.current) clearTimeout(pendingDeleteTimer.current);
+    setPendingDeleteId(null);
     try {
       await deleteDocument(docId);
       if (onUploadComplete) {
@@ -100,6 +108,12 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
     } catch (err) {
       console.error('Delete error:', err);
     }
+  };
+
+  const handleCancelDelete = (e) => {
+    e.stopPropagation();
+    if (pendingDeleteTimer.current) clearTimeout(pendingDeleteTimer.current);
+    setPendingDeleteId(null);
   };
 
   const getFileBadge = (filename) => {
@@ -134,11 +148,20 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
 
         {/* Drop Target */}
         <div
+          role="button"
+          tabIndex={0}
+          aria-label="Upload a document (PDF, TXT, or MD)"
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           onClick={() => fileInputRef.current?.click()}
-          className={`border-2 border-dashed rounded-xl p-5 text-center cursor-pointer transition-all duration-200 ${
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          className={`border-2 border-dashed rounded-xl p-5 text-center cursor-pointer transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:border-indigo-500 ${
             isDragging
               ? 'border-indigo-500 bg-indigo-50/60 scale-[0.99]'
               : 'border-slate-200/90 hover:border-indigo-400 bg-slate-50/60 hover:bg-indigo-50/30'
@@ -153,7 +176,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
             disabled={isUploading}
           />
 
-          <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-indigo-600 flex items-center justify-center mx-auto mb-2.5 shadow-2xs">
+          <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-indigo-600 flex items-center justify-center mx-auto mb-2.5 shadow-sm">
             {isUploading ? (
               <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
             ) : (
@@ -169,9 +192,9 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
           </p>
 
           <div className="flex items-center justify-center gap-1.5 mt-2.5">
-            <span className="text-[9px] font-mono font-medium px-1.5 py-0.2 rounded bg-slate-200/70 text-slate-600">.PDF</span>
-            <span className="text-[9px] font-mono font-medium px-1.5 py-0.2 rounded bg-slate-200/70 text-slate-600">.TXT</span>
-            <span className="text-[9px] font-mono font-medium px-1.5 py-0.2 rounded bg-slate-200/70 text-slate-600">.MD</span>
+            <span className="text-[9px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.PDF</span>
+            <span className="text-[9px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.TXT</span>
+            <span className="text-[9px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.MD</span>
           </div>
         </div>
 
@@ -222,22 +245,39 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
 
         {/* Documents Cards */}
         <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-          {documents && documents.length > 0 ? (
+          {documentsLoading ? (
+            // Skeleton rows while the first fetch is in flight — the empty
+            // state only renders after a completed empty fetch.
+            <div className="space-y-2" aria-label="Loading documents">
+              {[0, 1].map((i) => (
+                <div key={i} className="p-3 rounded-xl border border-slate-200/70 bg-slate-50/50 animate-pulse">
+                  <div className="flex items-start space-x-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-slate-200 shrink-0" />
+                    <div className="flex-1 space-y-2 py-1">
+                      <div className="h-3 w-3/4 rounded bg-slate-200" />
+                      <div className="h-2 w-1/2 rounded bg-slate-200" />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : documents && documents.length > 0 ? (
             documents.map((doc) => {
               const isActive = doc.doc_id === activeDoc;
+              const isConfirmingDelete = pendingDeleteId === doc.doc_id;
               return (
                 <div
                   key={doc.doc_id}
                   onClick={() => onSelectDoc && onSelectDoc(doc.doc_id)}
                   className={`p-3 rounded-xl border text-left cursor-pointer transition-all duration-150 relative group ${
                     isActive
-                      ? 'bg-indigo-50/70 border-indigo-300 shadow-2xs ring-1 ring-indigo-400/30'
+                      ? 'bg-indigo-50/70 border-indigo-300 shadow-sm ring-1 ring-indigo-400/30'
                       : 'bg-slate-50/50 hover:bg-slate-100/70 border-slate-200/70'
                   }`}
                 >
                   <div className="flex items-start justify-between">
                     <div className="flex items-start space-x-2.5 min-w-0 pr-2">
-                      <div className={`p-2 rounded-lg mt-0.5 shrink-0 shadow-2xs ${
+                      <div className={`p-2 rounded-lg mt-0.5 shrink-0 shadow-sm ${
                         isActive ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600 border border-slate-200'
                       }`}>
                         <FileText className="w-3.5 h-3.5" />
@@ -264,14 +304,52 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                         <span className="w-2 h-2 rounded-full bg-indigo-600" />
                       )}
                       <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onSummarize) onSummarize(doc);
+                        }}
+                        aria-label={`Summarize ${doc.filename}`}
+                        title="Summarize this document"
+                        className="max-sm:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={(e) => handleDelete(e, doc.doc_id)}
-                        title="Delete document"
-                        className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-all"
+                        aria-label={isConfirmingDelete ? `Confirm delete ${doc.filename}` : `Delete ${doc.filename}`}
+                        className="max-sm:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
+
+                  {/* Inline delete confirmation — no accidental deletes */}
+                  {isConfirmingDelete && (
+                    <div className="mt-2.5 pt-2.5 border-t border-rose-100 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-rose-700">
+                        Delete this document?
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => handleDelete(e, doc.doc_id)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCancelDelete}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -286,7 +364,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
 
         {/* Footer Status */}
         <div className="mt-3 pt-3 border-t border-slate-100 shrink-0 text-[11px] text-slate-500 flex items-center justify-between font-medium">
-          <span>Encrypted Storage</span>
+          <span>Local Document Store</span>
           <span className="text-emerald-600 font-semibold flex items-center gap-1">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
             Instant Caching Active

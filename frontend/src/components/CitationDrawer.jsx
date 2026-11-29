@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
-import { 
-  X, 
-  Check, 
-  Copy, 
-  Layers, 
-  BookOpen, 
+import React, { useState, useEffect } from 'react';
+import {
+  X,
+  Check,
+  Copy,
+  Layers,
+  BookOpen,
   FileText,
   ShieldCheck,
   Sparkles
@@ -12,6 +12,16 @@ import {
 
 export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime }) {
   const [copiedIndex, setCopiedIndex] = useState(null);
+
+  // Close with Escape; the overlay click (below) also closes.
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -22,13 +32,22 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-xs animate-fade-in">
-      <div className="w-full max-w-xl bg-white border-l border-slate-200 h-full flex flex-col shadow-2xl relative overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-sm animate-fade-in"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Verified source citations"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl bg-white border-l border-slate-200 h-full flex flex-col shadow-2xl relative overflow-hidden"
+      >
         
         {/* Drawer Header */}
-        <div className="px-6 py-4.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/90 shrink-0">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/90 shrink-0">
           <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shadow-2xs">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shadow-sm">
               <Layers className="w-4 h-4" />
             </div>
             <div>
@@ -47,8 +66,10 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
+            aria-label="Close citations panel"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <X className="w-4 h-4" />
           </button>
@@ -60,7 +81,7 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
             sources.map((src, i) => (
               <div
                 key={src.chunk_id || i}
-                className="p-4 rounded-xl border border-slate-200/90 bg-slate-50/40 hover:bg-white hover:border-indigo-300 transition-all duration-150 shadow-2xs group"
+                className="p-4 rounded-xl border border-slate-200/90 bg-slate-50/40 hover:bg-white hover:border-indigo-300 transition-all duration-150 shadow-sm group"
               >
                 {/* Source Metadata Header */}
                 <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-200/70 text-xs">
@@ -82,9 +103,10 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
                       Score: {src.score}
                     </span>
                     <button
+                      type="button"
                       onClick={() => handleCopy(src.text, i)}
-                      title="Copy chunk text"
-                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
+                      aria-label={`Copy source ${i + 1} text`}
+                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                     >
                       {copiedIndex === i ? (
                         <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -96,7 +118,7 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
                 </div>
 
                 {/* Excerpt Body */}
-                <div className="text-xs text-slate-700 leading-relaxed font-mono whitespace-pre-wrap bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-2xs">
+                <div className="text-xs text-slate-700 leading-relaxed font-mono whitespace-pre-wrap bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-sm">
                   {src.text}
                 </div>
               </div>

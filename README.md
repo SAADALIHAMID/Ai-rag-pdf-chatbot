@@ -1,6 +1,6 @@
 # 📚 DocuMind AI: Ultra-Fast Zero-Hallucination RAG Document Chatbot
 
-A high-performance, production-ready Retrieval-Augmented Generation (RAG) Document Chatbot Web Application designed to handle large PDF and text documents (500–1000+ pages) with 1–3 second response times, 100% factual accuracy, and mathematically verified zero hallucination based strictly on document content.
+A high-performance, production-ready Retrieval-Augmented Generation (RAG) Document Chatbot Web Application designed to handle large PDF and text documents (500–1000+ pages) with typically 5–7 second response times (measured on the live demo) and grounded answers strictly from document content, with a mandatory absence rule when the answer is not in the document.
 
 ---
 
@@ -18,8 +18,8 @@ Built in accordance with [`archtecture.md`](./archtecture.md):
                                │ HTTP / SSE
 ┌──────────────────────────────▼──────────────────────────────┐
 │                Node.js API Gateway (Express)                │
-│   • JWT Session Authentication & Token Issuance             │
-│   • Secure Disk Buffer & Audit Logging                      │
+│   • JWT session token (falls back to guest until JWT_SECRET is set)│
+│   • Secure Disk Buffer & In-Memory Audit Log                │
 │   • Real-Time SSE Stream Relay                              │
 └──────────────────────────────┬──────────────────────────────┘
                                │ High-Speed Asynchronous REST
@@ -27,11 +27,12 @@ Built in accordance with [`archtecture.md`](./archtecture.md):
 │                FastAPI Core AI Backend Engine               │
 │   • PyMuPDF (fitz): Sub-second C-level text extraction      │
 │   • RecursiveCharacterTextSplitter: 1000 char, 200 overlap  │
-│   • Local Embeddings: BAAI/bge-small-en-v1.5 (0% API cost)  │
+│   • Local Embeddings: all-MiniLM-L6-v2 via ChromaDB default (ONNX, 0% API cost)│
 │   • ChromaDB HNSW Index: Persistent + MD5 Hash Cache (0s)   │
 │   • Hybrid Retrieval: Dense Cosine (Top 10) + BM25 (Top 10) │
-│   • Precision Reranker: cross-encoder/ms-marco-MiniLM-L-6-v2│
-│   • LLM Generation: Groq Llama-3.3-70b Streaming API        │
+│   • Reranker: Hybrid Relevance Reranking (lexical, no Cross-Encoder)│
+│   • LLM Generation: Groq openai/gpt-oss-120b Streaming API (config default; override with GROQ_MODEL)│
+│   • Document Summary: map-reduce TL;DR + key points per document (see below)│
 │   • Strict Guardrails: Mandatory Absence Urdu/Roman Rule    │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -44,7 +45,7 @@ Built in accordance with [`archtecture.md`](./archtecture.md):
 Open `.env` in the root directory:
 ```env
 GROQ_API_KEY=your_actual_groq_api_key_here
-GROQ_MODEL=llama-3.3-70b-versatile
+GROQ_MODEL=openai/gpt-oss-120b
 ```
 > *Note: You can obtain a free Groq API key at [console.groq.com](https://console.groq.com).*
 
@@ -91,17 +92,27 @@ cd backend
 .venv\Scripts\python.exe tests\verify_pipeline.py
 ```
 
-### 2. Run RAGAS Accuracy & Hallucination Benchmark
+### 2. Evaluation
+There is no RAGAS (or other) evaluation harness in this repo yet, so no Faithfulness / Answer Relevance / Context Precision numbers have been measured and none are claimed. `backend/tests/` has pytest unit/API tests for the summarizer and endpoints; run them with:
+
 ```powershell
 cd backend
-.venv\Scripts\python.exe tests\evaluate_rag.py
+.venv\Scripts\python.exe -m pytest tests/ -v
 ```
-- **Faithfulness Score**: 1.00 (Zero Hallucination Guardrail Active)
-- **Answer Relevance Score**: 0.98
-- **Context Precision Score**: 1.00 (Cross-Encoder ms-marco-MiniLM-L-6-v2)
 
 ---
 
 ## 🛡️ Strict Guardrail Laws Enforced
 If an answer is not directly stated in the uploaded document context, the LLM will reply with:
 > `"Mujhe is ka jawab uploaded document me nahi mila."`
+
+---
+
+## 📝 Document Summary (Phase 1)
+
+One click per document produces a short, concise, grounded summary — map-reduce over the document's stored ChromaDB chunks, cached as JSON so repeat requests cost no LLM call.
+
+- **Short:** TL;DR (3–5 lines) + 5 key points
+- **Detailed:** short + important numbers/dates + action items
+- **Endpoints:** `POST /api/documents/{doc_id}/summary` (`{"detail": "short"|"detailed", "force": false}`) and `GET /api/documents/{doc_id}/summary?detail=short`
+- **UI:** "Summarize" button on each document card and in the chat header opens the summary side panel (copy + regenerate included). Summaries are deleted with their document.

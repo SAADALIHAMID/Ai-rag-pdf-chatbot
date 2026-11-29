@@ -27,7 +27,10 @@ const storage = multer.diskStorage({
   },
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
-    cb(null, `${uniqueSuffix}-${file.originalname}`);
+    // Sanitize: strip any directory components and allowlist characters
+    // (path traversal fix — originalname is client-controlled).
+    const safeName = path.basename(file.originalname).replace(/[^A-Za-z0-9._-]/g, "_") || "upload";
+    cb(null, `${uniqueSuffix}-${safeName}`);
   },
 });
 
@@ -45,7 +48,7 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 100 * 1024 * 1024 }, // 100MB max file size (handles 1000+ pages)
+  limits: { fileSize: 20 * 1024 * 1024 }, // 20MB max file size — must match the FastAPI check and the frontend check (change all three together)
 });
 
 // In-memory Audit & Session Registry
@@ -53,6 +56,15 @@ const auditLog = [];
 
 app.use(cors({ origin: "*" }));
 app.use(express.json());
+
+// 0. Gateway health check (plain, no backend dependency)
+app.get("/health", (req, res) => {
+  res.json({ status: "healthy", service: "DocuMind API Gateway", port: PORT });
+});
+
+app.get("/", (req, res) => {
+  res.json({ status: "healthy", service: "DocuMind API Gateway", health: "/health", api_health: "/api/health" });
+});
 
 // 1. Session & Token Issuance Endpoint
 app.get("/api/session", (req, res) => {

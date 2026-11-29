@@ -8,8 +8,11 @@ logger = logging.getLogger(__name__)
 
 class PrecisionReranker:
     """
-    High-precision lightweight Reranker using Reciprocal Rank Fusion (RRF)
-    and lexical-semantic cross-scoring.
+    Lightweight lexical reranker using Reciprocal Rank Fusion (RRF),
+    keyword-overlap scoring and a header bonus.
+    NOTE: This is plain lexical scoring only — it is NOT a neural
+    Cross-Encoder model. No CrossEncoder is loaded anywhere in the app;
+    the "cross-encoder" model name in config is declared but unused.
     Runs in 0.001s with zero RAM overhead, perfectly suited for cloud instances with 512MB RAM.
     """
     def rerank(
