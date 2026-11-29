@@ -274,6 +274,38 @@ def test_fact_checker_skips_without_evidence():
     assert result["answer"] == "Some claim about things."
 
 
+def test_fact_checker_unverified_when_nothing_supported(monkeypatch):
+    """Live bug 29 Nov 2026: Agent mode showed 'passed with notes —
+    0/9 claims supported'. Zero confirmed claims must never read as
+    passed, even when nothing was removed."""
+    import re as _re
+
+    def _all_unclear(messages, max_tokens=1024, temperature=0.0):
+        user = next(m.get("content", "") for m in messages if m.get("role") == "user")
+        claims_block = user.split("--- CLAIMS ---")[-1]
+        claims = [
+            line.strip()[3:].strip()
+            for line in claims_block.strip().split("\n")
+            if _re.match(r"^\d+\.\s", line.strip())
+        ]
+        return json.dumps(
+            [{"claim": c, "verdict": "unclear", "evidence": ""} for c in claims]
+        )
+
+    monkeypatch.setattr(llm_client, "complete", _all_unclear)
+    draft = (
+        "Veracruz All Natural is a family-run taco restaurant in Austin, Texas. "
+        "It began as a small food trailer offering snow cones in 2008."
+    )
+    result = fact_check(draft, [CHUNK], [])
+    assert result["checked"] == 2
+    assert result["supported"] == 0
+    assert result["removed"] == 0
+    assert result["status"].startswith("unverified")
+    assert "passed" not in result["status"]
+    assert result["answer"] == draft
+
+
 def test_split_claims_skips_headers():
     claims = split_claims("## Research: X\n\nA proper claim sentence here.\n- short")
     assert claims == ["A proper claim sentence here."]

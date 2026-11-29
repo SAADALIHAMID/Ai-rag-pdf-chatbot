@@ -197,11 +197,22 @@ def fact_check(
         notes.append(f"Removed {len(removed_claims)} unsupported claim(s).")
     if unclear:
         notes.append(f"{len(unclear)} claim(s) only partly supported by the evidence.")
-    status = (
-        "passed"
-        if not removed_claims and not unclear
-        else "passed with notes" if not removed_claims else "corrected"
-    )
+    if supported == 0:
+        # Nothing was confirmed: never call that "passed". The live
+        # check on 29 Nov 2026 showed "passed with notes — 0/9 claims
+        # supported", which reads as verified when nothing was verified.
+        notes.append(
+            "No claims were confirmed by the retrieved evidence — "
+            "treat the answer with care."
+        )
+    if removed_claims:
+        status = "corrected"
+    elif supported == 0:
+        status = "unverified — no claims confirmed by the evidence"
+    elif unclear:
+        status = "passed with notes"
+    else:
+        status = "passed"
     return {
         "answer": answer,
         "checked": len(claims),
