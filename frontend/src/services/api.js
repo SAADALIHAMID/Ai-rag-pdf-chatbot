@@ -195,18 +195,29 @@ export async function streamResearch(query, context, callbacks = {}) {
               if (onReport) onReport(data.report);
             } else if (currentEvent === "error") {
               throw new Error(data.error || "Research failed");
-            } else if (currentEvent === "done" && onDone) onDone();
+            } else if (currentEvent === "done" && reportFired && onDone) onDone();
           } catch (e) {
-            if (e.message && e.message !== "Research failed") {
-              console.error("Research SSE parse error:", e, rawData);
-            } else if (currentEvent === "error") {
-              throw e;
-            }
+            // A server "error" event must always reach onError. The old
+            // code only rethrew when the message was exactly
+            // "Research failed", but the server sends
+            // "Research failed: <detail>", so real errors were swallowed
+            // and the panel went idle with no report and no error.
+            if (currentEvent === "error") throw e;
+            console.error("Research SSE parse error:", e, rawData);
           }
         }
       }
     }
-    if (!reportFired && onDone) onDone();
+    if (!reportFired) {
+      // The stream ended (or dropped) before any report arrived: say
+      // so instead of silently returning to idle with no report.
+      if (onError)
+        onError(
+          new Error(
+            "The research stream ended before the report arrived. Please try again."
+          )
+        );
+    }
   } catch (err) {
     console.error("streamResearch error:", err);
     if (onError) onError(err);
