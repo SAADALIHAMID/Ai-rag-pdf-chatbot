@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Header from './components/Header';
 import FileUploader from './components/FileUploader';
+import YouTubeSummarizer from './components/YouTubeSummarizer';
 import ChatWindow from './components/ChatWindow';
 import CitationDrawer from './components/CitationDrawer';
 import SummaryPanel from './components/SummaryPanel';
@@ -25,6 +26,8 @@ export default function App() {
   });
   // Document whose summary panel is open (null = closed).
   const [summaryDoc, setSummaryDoc] = useState(null);
+  // Sidebar tab: uploaded documents or the YouTube summarizer (Phase 2).
+  const [sidebarTab, setSidebarTab] = useState('documents');
 
   const loadInitialData = async () => {
     await initSession();
@@ -56,6 +59,16 @@ export default function App() {
     setDocuments(docsResp.documents || []);
     if (uploadResult.doc_id) {
       setActiveDoc(uploadResult.doc_id);
+    }
+  };
+
+  // A YouTube video finished indexing — refresh the list and make it the
+  // active document so the chat can answer questions about the video.
+  const handleYoutubeReady = async (docId) => {
+    const docsResp = await fetchDocuments();
+    setDocuments(docsResp.documents || []);
+    if (docId) {
+      setActiveDoc(docId);
     }
   };
 
@@ -120,14 +133,44 @@ export default function App() {
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
-          <FileUploader
-            onUploadComplete={handleUploadComplete}
-            activeDoc={activeDoc}
-            onSelectDoc={setActiveDoc}
-            documents={documents}
-            documentsLoading={documentsLoading}
-            onSummarize={setSummaryDoc}
-          />
+          {/* Sidebar tab switcher: Documents | YouTube */}
+          <div className="flex rounded-xl bg-slate-200/70 p-1 shrink-0" role="tablist" aria-label="Sidebar">
+            {[
+              { id: 'documents', label: 'Documents' },
+              { id: 'youtube', label: 'YouTube' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={sidebarTab === tab.id}
+                onClick={() => setSidebarTab(tab.id)}
+                className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  sidebarTab === tab.id
+                    ? 'bg-white text-indigo-700 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {sidebarTab === 'youtube' ? (
+            <YouTubeSummarizer
+              onSummarize={setSummaryDoc}
+              onVideoReady={handleYoutubeReady}
+            />
+          ) : (
+            <FileUploader
+              onUploadComplete={handleUploadComplete}
+              activeDoc={activeDoc}
+              onSelectDoc={setActiveDoc}
+              documents={documents}
+              documentsLoading={documentsLoading}
+              onSummarize={setSummaryDoc}
+            />
+          )}
         </aside>
 
         {/* Center/Right Column: Fact-Grounding Chat Interface */}

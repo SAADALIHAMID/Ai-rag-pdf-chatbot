@@ -13,7 +13,15 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sse_starlette.sse import EventSourceResponse
 
 from app.config import settings
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse
+from app.youtube import (
+    run_youtube_job,
+    init_youtube_job,
+    get_youtube_job,
+    youtube_busy,
+    extract_video_id,
+    get_usage as get_youtube_usage,
+)
 from app.summarizer import (
     generate_summary,
     get_cached_summary,
@@ -374,6 +382,55 @@ async def read_document_summary(doc_id: str, detail: str = "short"):
     except SummaryNotGeneratedError as e:
         raise HTTPException(status_code=404, detail=str(e))
     return SummaryResponse(**result)
+
+@app.post("/api/youtube/summary", status_code=202)
+async def create_youtube_summary(
+    request: YoutubeSummaryRequest, background_tasks: BackgroundTasks
+):
+    """Start a YouTube video summary job (async — transcript fetch can
+    take 30-60 seconds). Poll GET /api/youtube/summary/{job_id}.
+
+    Limits: 100 completed summaries per calendar month, one active job
+    at a time, 30 minutes maximum video length. All limits return 429
+    with a plain-English message.
+    """
+    if request.detail not in ("short", "detailed"):
+        raise HTTPException(status_code=400, detail="detail must be 'short' or 'detailed'.")
+    try:
+        extract_video_id(request.url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    usage = get_youtube_usage()
+    if usage["remaining"] <= 0:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Monthly YouTube limit reached ({usage['limit']} videos per month). Try again next month.",
+        )
+    if youtube_busy():
+        raise HTTPException(
+            status_code=429,
+            detail="Another YouTube summary is already running. Please wait for it to finish and try again.",
+        )
+    job_id = f"ytjob_{uuid.uuid4().hex[:12]}"
+    init_youtube_job(job_id)
+    background_tasks.add_task(run_youtube_job, job_id, request.url, request.detail)
+    return {"job_id": job_id, "status": "processing", "stage": "Queued", "progress": 0}
+
+
+@app.get("/api/youtube/summary/{job_id}", response_model=YoutubeJobResponse)
+async def read_youtube_summary(job_id: str):
+    """Poll a YouTube summary job: pending | processing | done | error."""
+    job = get_youtube_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"YouTube job {job_id} not found.")
+    return YoutubeJobResponse(**job)
+
+
+@app.get("/api/youtube/usage", response_model=YoutubeUsageResponse)
+async def read_youtube_usage():
+    """Monthly YouTube quota: {month, used, limit, remaining}."""
+    return YoutubeUsageResponse(**get_youtube_usage())
+
 
 @app.delete("/api/documents/{doc_id}")
 async def delete_document(doc_id: str):
