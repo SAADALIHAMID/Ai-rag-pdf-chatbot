@@ -80,6 +80,19 @@ class Settings(BaseSettings):
     # Optional cookies.txt (Mozilla format) for the transcript library.
     # Use a THROWAWAY Google account's cookies, never the main account's.
     YOUTUBE_COOKIES_FILE: str = ""
+    # yt-dlp subtitles rung (Phase 2 extra rung): subtitles only, never
+    # downloads video or audio. Set false to skip the rung entirely.
+    YOUTUBE_YTDLP_ENABLED: bool = True
+    # Network timeout for yt-dlp metadata + subtitle-track fetch, seconds.
+    YOUTUBE_YTDLP_TIMEOUT_SECONDS: int = 60
+
+    # Web Research Agent (Phase 3) Configuration
+    # Tavily API key for the hosted search upgrade (free tier 1,000
+    # searches/month). Optional — DuckDuckGo (free, no key) is tried first
+    # and Tavily is only used when DuckDuckGo fails or is rate-limited.
+    TAVILY_API_KEY: str = ""
+    # Maximum web pages the researcher reads per research job.
+    RESEARCH_MAX_PAGES: int = 5
     
     # Strict Guardrail System Prompt
     STRICT_PROMPT_TEMPLATE: str = """SYSTEM INSTRUCTION:

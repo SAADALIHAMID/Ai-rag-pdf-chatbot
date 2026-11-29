@@ -14,7 +14,10 @@ Transcript sources, tried in this order:
      account's. The library's own ``cookie_path`` argument is disabled in
      youtube-transcript-api 1.2.x, so the cookies are loaded into a
      ``requests.Session`` and passed as ``http_client`` instead.
-  3. Supadata hosted API (``SUPADATA_API_KEY``) — a hosted transcript
+  3. yt-dlp subtitles-only (free, no key, no media download) — resolves
+     the caption-track URL and fetches the track text. Sits BEFORE
+     Supadata so no credits burn when it works.
+  4. Supadata hosted API (``SUPADATA_API_KEY``) — a hosted transcript
      service that handles IP rotation itself, with an AI fallback for
      videos that have no captions. Optional: the app works without a key.
 No Playwright and no yt-dlp/whisper in v1 — Chromium never runs on this
@@ -30,6 +33,7 @@ import asyncio
 import http.cookiejar
 import json
 import logging
+import os
 import re
 import time
 import urllib.parse
@@ -116,7 +120,7 @@ class TranscriptResult:
     thumbnail_url: str
     duration_seconds: Optional[float]
     segments: List[Dict[str, Any]]  # [{text, start (float seconds), duration}]
-    source: str  # "transcript_api" | "transcript_api+cookies" | "supadata"
+    source: str  # "transcript_api" | "transcript_api+cookies" | "yt-dlp" | "supadata"
 
 
 # ---------------------------------------------------------------------------
@@ -309,7 +313,267 @@ def _fetch_oembed(url: str) -> Dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Rasta 3: Supadata hosted transcript API (optional fallback)
+# Rasta 3: yt-dlp subtitles-only (free, no key, no media download)
+# ---------------------------------------------------------------------------
+#
+# yt-dlp is used ONLY to resolve the caption-track URL (extract_info with
+# download=False) and the track itself is then fetched with httpx. No
+# video or audio is ever downloaded — there is no Whisper step and no
+# audio handling anywhere in this module.
+#
+# Player clients: "android_vr" and "tv" are tried because they do not
+# need a PO token (the token dance is what the transcript library trips
+# over on datacenter IPs). Extractor args are kept minimal on purpose —
+# extra flags break more often than they help.
+# Best effort only: on Render's flagged IP this rung can still be
+# blocked, and then the chain moves on to Supadata as before.
+
+
+# Timestamp line of a VTT / SRT cue: "00:01:23.456 --> 00:01:26.789".
+_VTT_TS_RE = re.compile(
+    r"(\d+):(\d+):(\d+)[.,](\d+)\s*-->\s*(\d+):(\d+):(\d+)[.,](\d+)"
+)
+_VTT_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _parse_vtt_cues(text: str) -> List[Dict[str, Any]]:
+    """Parse VTT (or SRT — same cue shape) into {text, start, duration}.
+
+    Strips markup tags and merges consecutive cues with identical text
+    (auto-captions repeat the same line across cues).
+    """
+    segments: List[Dict[str, Any]] = []
+    lines = (text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        match = _VTT_TS_RE.search(lines[i])
+        if not match:
+            i += 1
+            continue
+        start = (
+            int(match.group(1)) * 3600
+            + int(match.group(2)) * 60
+            + int(match.group(3))
+            + int(match.group(4)) / 1000.0
+        )
+        end = (
+            int(match.group(5)) * 3600
+            + int(match.group(6)) * 60
+            + int(match.group(7))
+            + int(match.group(8)) / 1000.0
+        )
+        i += 1
+        cue_lines: List[str] = []
+        while i < len(lines) and lines[i].strip():
+            cue_lines.append(lines[i].strip())
+            i += 1
+        cue_text = _VTT_TAG_RE.sub("", " ".join(cue_lines))
+        cue_text = cue_text.replace("&nbsp;", " ").replace("&amp;", "&").strip()
+        if cue_text:
+            segments.append(
+                {
+                    "text": cue_text,
+                    "start": start,
+                    "duration": max(0.0, end - start),
+                }
+            )
+    deduped: List[Dict[str, Any]] = []
+    for seg in segments:
+        if deduped and deduped[-1]["text"] == seg["text"]:
+            prev = deduped[-1]
+            prev["duration"] = max(
+                prev["duration"], seg["start"] + seg["duration"] - prev["start"]
+            )
+            continue
+        deduped.append(seg)
+    return deduped
+
+
+def _parse_json3_cues(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Parse a YouTube json3 caption track into segments."""
+    segments: List[Dict[str, Any]] = []
+    for event in payload.get("events", []) or []:
+        if not isinstance(event, dict):
+            continue
+        parts = event.get("segs")
+        if not parts:
+            continue
+        text = "".join(
+            str(s.get("utf8", "")) for s in parts if isinstance(s, dict)
+        )
+        text = text.replace("\n", " ").strip()
+        if not text:
+            continue
+        try:
+            start = float(event.get("tStartMs", 0)) / 1000.0
+            duration = float(event.get("dDurationMs", 0)) / 1000.0
+        except (TypeError, ValueError):
+            continue
+        segments.append({"text": text, "start": start, "duration": max(duration, 0.0)})
+    return segments
+
+
+def _pick_subtitle_track(info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Pick the best caption track from yt-dlp info.
+
+    Order: manual English, automatic English, manual any language,
+    automatic any language. Within a language prefer vtt, then json3,
+    then srt. Returns the track dict ({url, ext}) or None.
+    """
+    for key in ("subtitles", "automatic_captions"):
+        tracks = info.get(key) or {}
+        if not isinstance(tracks, dict):
+            continue
+        lang = None
+        for candidate in ("en", "en-US", "en-GB"):
+            if candidate in tracks:
+                lang = candidate
+                break
+        if lang is None:
+            for candidate in sorted(tracks):
+                if candidate.startswith("en"):
+                    lang = candidate
+                    break
+        if lang is None and tracks:
+            lang = sorted(tracks)[0]
+        if lang is None:
+            continue
+        entries = tracks.get(lang) or []
+        for ext in ("vtt", "json3", "srt"):
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("ext") == ext and entry.get("url"):
+                    return entry
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("url"):
+                return entry
+    return None
+
+
+def _proxy_ca_bundle() -> Optional[str]:
+    """Extra CA bundle for MITM egress proxies (this VM, corporate nets).
+
+    The sandbox sets SSL_CERT_FILE / REQUESTS_CA_BUNDLE to the proxy's
+    CA, and httpx/requests honor those — but yt-dlp's curl_cffi handler
+    verifies against its own bundled certifi store and has no option to
+    add an extra CA. The only supported lever is ``nocheckcertificate``,
+    so _fetch_ytdlp enables it ONLY when one of these variables points
+    at an existing file (i.e. the operator already trusts that proxy).
+    On Render no such variable is set, so verification stays on.
+    """
+    for var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        path = os.environ.get(var)
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def _fetch_ytdlp(video_id: str, url: str) -> List[Dict[str, Any]]:
+    """Fetch subtitle segments via yt-dlp (subtitles only).
+
+    Raises TranscriptUnavailableError when the video has no subtitles,
+    TranscriptBlockedError when YouTube asks for a sign-in / bot check.
+    Never downloads video or audio.
+    """
+    if not settings.YOUTUBE_YTDLP_ENABLED:
+        raise TranscriptUnavailableError("yt-dlp subtitles are disabled.")
+    try:
+        import yt_dlp
+    except ImportError as e:
+        raise TranscriptUnavailableError("yt-dlp is not installed.") from e
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "cachedir": False,
+        "socket_timeout": settings.YOUTUBE_YTDLP_TIMEOUT_SECONDS,
+        "extractor_args": {
+            "youtube": {
+                # Player clients that do not need a PO token, in order.
+                # Evidence 29 Nov 2026 (this VM's egress IP): "android"
+                # works; "android_vr"/"tv" alone got "Sign in to confirm
+                # you're not a bot"; "web"/"ios"/"mweb" failed with
+                # "Requested format is not available". yt-dlp tries the
+                # next client when one fails, so the list is a fallback
+                # chain, not a single choice. On Render's flagged IP the
+                # outcome may differ — best effort, Supadata is next.
+                "player_client": ["android", "android_vr", "tv"],
+            }
+        },
+    }
+    ca_bundle = _proxy_ca_bundle()
+    if ca_bundle:
+        # MITM egress proxy (see _proxy_ca_bundle): yt-dlp cannot be
+        # told to trust an extra CA, so verification is switched off
+        # ONLY in that case. Everywhere else it stays on.
+        ydl_opts["nocheckcertificate"] = True
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as e:
+        message = str(e)
+        lowered = message.lower()
+        if (
+            "sign in to confirm" in lowered
+            or "not a bot" in lowered
+            or "403" in message
+            or "forbidden" in lowered
+        ):
+            raise TranscriptBlockedError(
+                "YouTube blocked the transcript request. Try again later."
+            ) from e
+        raise TranscriptUnavailableError(
+            "yt-dlp could not read this video's captions."
+        ) from e
+
+    if not isinstance(info, dict):
+        raise TranscriptUnavailableError(
+            "yt-dlp could not read this video's captions."
+        )
+    track = _pick_subtitle_track(info)
+    if track is None:
+        raise TranscriptUnavailableError(
+            "This video has no subtitles, so no transcript is available."
+        )
+    try:
+        resp = httpx.get(
+            track["url"], timeout=float(settings.YOUTUBE_YTDLP_TIMEOUT_SECONDS)
+        )
+        if resp.status_code != 200:
+            raise TranscriptUnavailableError(
+                "yt-dlp found subtitles but the caption file could not be downloaded."
+            )
+    except TranscriptUnavailableError:
+        raise
+    except Exception as e:
+        raise TranscriptUnavailableError(
+            "yt-dlp found subtitles but the caption file could not be downloaded."
+        ) from e
+
+    ext = str(track.get("ext", "")).lower()
+    if ext == "json3":
+        try:
+            segments = _parse_json3_cues(resp.json())
+        except Exception as e:
+            raise TranscriptUnavailableError(
+                "yt-dlp returned a subtitle track that could not be parsed."
+            ) from e
+    else:
+        segments = _parse_vtt_cues(resp.text)
+    if not segments:
+        raise TranscriptUnavailableError(
+            "yt-dlp returned a subtitle track with no usable text."
+        )
+    logger.info(
+        f"yt-dlp subtitles for {video_id}: {len(segments)} segments "
+        f"(ext={ext or 'vtt'})"
+    )
+    return segments
+
+
+# ---------------------------------------------------------------------------
+# Rasta 4: Supadata hosted transcript API (optional fallback)
 # ---------------------------------------------------------------------------
 
 
@@ -515,7 +779,8 @@ def fetch_transcript(url: str) -> TranscriptResult:
 
     1. youtube-transcript-api (free)
     2. Same library with cookies (if YOUTUBE_COOKIES_FILE is set)
-    3. Supadata hosted API (if SUPADATA_API_KEY is set)
+    3. yt-dlp subtitles-only (free, no media download)
+    4. Supadata hosted API (if SUPADATA_API_KEY is set)
     """
     video_id = extract_video_id(url)
     meta = _fetch_oembed(url)
@@ -558,7 +823,15 @@ def fetch_transcript(url: str) -> TranscriptResult:
             except YouTubeError as e2:
                 last_error = e2
 
-    # 3. Hosted fallback.
+    # 3. yt-dlp subtitles-only (free, no key, no media download).
+    # Sits BEFORE Supadata so no credits burn when it works.
+    if settings.YOUTUBE_YTDLP_ENABLED:
+        try:
+            return build(_fetch_ytdlp(video_id, url), None, "yt-dlp")
+        except YouTubeError as e:
+            last_error = e
+
+    # 4. Hosted fallback.
     if settings.SUPADATA_API_KEY:
         try:
             segments, duration = _fetch_supadata(url, video_id)

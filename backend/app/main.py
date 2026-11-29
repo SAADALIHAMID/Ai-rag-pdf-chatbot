@@ -13,7 +13,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sse_starlette.sse import EventSourceResponse
 
 from app.config import settings
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse
+from app.agents.researcher import run_research
+from app.agents.router import run_agent
 from app.youtube import (
     run_youtube_job,
     init_youtube_job,
@@ -430,6 +432,72 @@ async def read_youtube_summary(job_id: str):
 async def read_youtube_usage():
     """Monthly YouTube quota: {month, used, limit, remaining}."""
     return YoutubeUsageResponse(**get_youtube_usage())
+
+
+@app.post("/api/research")
+async def research_topic(request: ResearchRequest):
+    """Web research agent (Phase 3): research any topic on the live web.
+
+    Streams SSE events: {"event": "step"} while the agent searches and
+    reads pages, then {"event": "report"} with the structured report,
+    then {"event": "done"}. No real network in tests — the researcher
+    is mocked there; the live check runs against DuckDuckGo.
+    """
+    query = (request.query or "").strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Research query cannot be empty.")
+    if len(query) > 500:
+        raise HTTPException(status_code=400, detail="Research query is too long (max 500 characters).")
+
+    async def sse_research_generator():
+        try:
+            async for event in run_research(query, context=request.context):
+                yield {"event": event.get("type", "step"), "data": json.dumps(event)}
+        except RuntimeError as e:
+            # GROQ_API_KEY missing (llm_client raises RuntimeError).
+            yield {"event": "error", "data": json.dumps({"error": str(e)})}
+        except Exception as e:
+            logger.error(f"Research failed for {query!r}: {e}", exc_info=True)
+            yield {"event": "error", "data": json.dumps({"error": f"Research failed: {e}"})}
+
+    return EventSourceResponse(sse_research_generator())
+
+
+@app.post("/api/agent/chat", response_model=AgentChatResponse)
+async def agent_chat(request: AgentChatRequest):
+    """Unified main agent (Phase 4): one endpoint for everything.
+
+    The user asks in plain words; the LangGraph router picks the right
+    specialist (document Q&A, summary, YouTube, web research, compare),
+    the fact-checker verifies the draft, and the synthesizer returns the
+    final answer with citations and the step timeline.
+    """
+    message = (request.message or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    if len(message) > 2000:
+        raise HTTPException(status_code=400, detail="Message is too long (max 2000 characters).")
+    start_time = time.time()
+    try:
+        result = await asyncio.to_thread(
+            run_agent, message, [request.doc_id] if request.doc_id else None
+        )
+    except RuntimeError as e:
+        # GROQ_API_KEY missing (llm_client raises RuntimeError).
+        raise HTTPException(status_code=503, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Agent chat failed for {message[:80]!r}: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Agent failed: {e}")
+    return AgentChatResponse(
+        answer=result["answer"],
+        intent=result["intent"],
+        steps=result["steps"],
+        sources=result["sources"],
+        verification=result["verification"],
+        total_time=round(time.time() - start_time, 3),
+    )
 
 
 @app.delete("/api/documents/{doc_id}")

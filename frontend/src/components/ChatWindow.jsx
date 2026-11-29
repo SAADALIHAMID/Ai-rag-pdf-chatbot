@@ -8,9 +8,10 @@ import {
   VolumeX,
   BookOpen,
   ArrowUp,
+  Bot,
 } from 'lucide-react';
 import MessageItem from './MessageItem';
-import { streamQuery } from '../services/api';
+import { streamQuery, agentChat } from '../services/api';
 import { voiceEngine } from '../services/voice';
 
 const HERO_PROMPT_CARDS = [
@@ -57,6 +58,10 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
 
   const [inputQuery, setInputQuery] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
+  // Agent mode (Phase 4): one main agent routes the question to the
+  // right specialist (document Q&A, summary, YouTube, web research,
+  // compare) and fact-checks the answer before replying.
+  const [agentMode, setAgentMode] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isAutoVoiceEnabled, setIsAutoVoiceEnabled] = useState(false);
   const messagesEndRef = useRef(null);
@@ -134,8 +139,9 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
         isStreaming: true,
         // 'retrieving' until the first token arrives, then 'streaming',
         // then 'done'. The chat shows a distinct retrieval state instead
-        // of silence while the ~5s retrieval runs.
-        status: 'retrieving',
+        // of silence while the ~5s retrieval runs. In agent mode the
+        // placeholder shows the agent working state instead.
+        status: agentMode ? 'agent' : 'retrieving',
         timestamp: timeNow,
       }
     ]);
@@ -164,6 +170,36 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
     };
 
     try {
+      if (agentMode) {
+        // Unified main agent: router picks the specialist, the
+        // fact-checker verifies, the synthesizer answers with citations.
+        // The step timeline arrives with the answer (not streamed).
+        const result = await agentChat(queryToSend, activeDoc);
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        setIsStreaming(false);
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMessageId
+              ? {
+                  ...msg,
+                  content: result.answer || '',
+                  sources: result.sources || [],
+                  agentSteps: result.steps || [],
+                  verification: result.verification || null,
+                  intent: result.intent || null,
+                  isStreaming: false,
+                  status: 'done',
+                }
+              : msg
+          )
+        );
+        if (isAutoVoiceEnabled && result.answer) {
+          voiceEngine.speakText(result.answer);
+        }
+        return;
+      }
+
       await streamQuery(
         queryToSend,
         activeDoc,
@@ -245,6 +281,23 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
         </div>
 
         <div className="flex items-center space-x-3 shrink-0">
+          {/* Agent mode (Phase 4): one main agent for everything */}
+          <button
+            type="button"
+            onClick={() => setAgentMode(!agentMode)}
+            aria-label={agentMode ? 'Turn off agent mode' : 'Turn on agent mode'}
+            aria-pressed={agentMode}
+            title={agentMode ? 'Agent mode on — the main agent routes every question' : 'Agent mode off — plain document Q&A'}
+            className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+              agentMode
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Agent mode</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -362,8 +415,8 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
               value={inputQuery}
               onChange={(e) => setInputQuery(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={isListening ? "Listening... speak now" : `Ask any question about ${activeDocName}...`}
-              aria-label={`Ask any question about ${activeDocName}`}
+              placeholder={isListening ? "Listening... speak now" : agentMode ? "Ask anything — documents, summaries, YouTube, web research…" : `Ask any question about ${activeDocName}...`}
+              aria-label={agentMode ? 'Ask the main agent anything' : `Ask any question about ${activeDocName}`}
               disabled={isStreaming}
               className="w-full bg-transparent text-slate-800 placeholder-slate-400 text-xs sm:text-sm pl-4 pr-24 py-3.5 focus:outline-none resize-none max-h-32"
             />

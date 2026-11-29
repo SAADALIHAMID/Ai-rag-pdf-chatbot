@@ -103,13 +103,51 @@ export default function MessageItem({ message, onOpenCitations }) {
                   <span className="font-medium text-slate-500">
                     {message.status === 'retrieving'
                       ? 'Retrieving relevant chunks from your document…'
-                      : 'Generating answer…'}
+                      : message.status === 'agent'
+                        ? 'Agent is working — routing, running the specialist, fact-checking…'
+                        : 'Generating answer…'}
                   </span>
                 </div>
               ) : (
                 <span className="text-slate-400 italic">No content</span>
               )}
             </div>
+
+            {/* Agent step timeline + fact-check verdict (Phase 4).
+                Shown on assistant messages that came from Agent mode. */}
+            {!isUser && message.agentSteps && message.agentSteps.length > 0 && (
+              <div className="mt-3 rounded-xl bg-slate-50 border border-slate-100 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                  Agent steps{message.intent ? ` · ${message.intent}` : ''}
+                </p>
+                <ul className="space-y-1">
+                  {message.agentSteps.map((step, i) => (
+                    <li key={i} className="flex items-start gap-1.5 text-[11px] text-slate-600 leading-relaxed">
+                      <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 mt-1 shrink-0" />
+                      <span>
+                        <span className="font-semibold text-slate-700">{step.node}: </span>
+                        {step.message}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {message.verification && (
+                  <p className={`mt-2 text-[11px] font-semibold ${
+                    message.verification.status === 'passed'
+                      ? 'text-emerald-700'
+                      : 'text-amber-700'
+                  }`}>
+                    Fact-check: {message.verification.status}
+                    {typeof message.verification.checked === 'number' && message.verification.checked > 0
+                      ? ` — ${message.verification.supported}/${message.verification.checked} claims supported`
+                      : ''}
+                    {message.verification.removed > 0
+                      ? `, ${message.verification.removed} unsupported claim(s) removed`
+                      : ''}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Citations Pill for AI Answers + message actions.
                 Copy / read-aloud are available on every assistant message,

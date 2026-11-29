@@ -7,7 +7,9 @@ Run:  .venv/bin/python -m pytest tests/ -v
 """
 import asyncio
 import json
+import sys
 import time
+import types
 
 import pytest
 from fastapi.testclient import TestClient
@@ -478,3 +480,250 @@ def test_monthly_quota_blocks_101st(monkeypatch):
         assert "Monthly YouTube limit" in resp.json()["detail"]
     finally:
         path.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# yt-dlp subtitles rung (extra rung, before Supadata — mocked yt-dlp)
+# ---------------------------------------------------------------------------
+
+FAKE_VTT = """WEBVTT
+
+00:00:01.360 --> 00:00:03.040
+<c.colorCCCCCC>Never gonna give you up</c>
+
+00:00:03.040 --> 00:00:05.000
+Never gonna give you up
+
+00:00:05.000 --> 00:00:07.500
+Never gonna let you down
+"""
+
+FAKE_JSON3 = {
+    "events": [
+        {"tStartMs": 1000, "dDurationMs": 2000, "segs": [{"utf8": "Hello world"}]},
+        {"tStartMs": 3000, "dDurationMs": 1500, "segs": [{"utf8": "Second line"}]},
+        {"tStartMs": 4500, "dDurationMs": 500},  # no segs -> skipped
+    ]
+}
+
+
+class _FakeDownloadError(Exception):
+    """Stands in for yt_dlp.utils.DownloadError."""
+
+
+class _FakeYoutubeDL:
+    """Fake yt_dlp.YoutubeDL: extract_info returns canned info or raises."""
+
+    def __init__(self, opts, info=None, error=None):
+        self.opts = opts
+        self._info = info
+        self._error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def extract_info(self, url, download=False):
+        if self._error is not None:
+            raise self._error
+        return self._info
+
+
+def _fake_ytdlp_module(info=None, error=None):
+    """Build a fake `yt_dlp` module and install it in sys.modules."""
+    module = types.ModuleType("yt_dlp")
+    module.YoutubeDL = lambda opts: _FakeYoutubeDL(opts, info=info, error=error)
+    module.utils = types.SimpleNamespace(DownloadError=_FakeDownloadError)
+    return module
+
+
+def _fake_track_get(monkeypatch, text=None, payload=None, status=200):
+    """Mock app.youtube.httpx.get for the subtitle-track download."""
+
+    class _Resp:
+        status_code = status
+
+        def __init__(self):
+            self.text = text or ""
+
+        def json(self):
+            return payload
+
+    monkeypatch.setattr("app.youtube.httpx.get", lambda url, timeout=None: _Resp())
+
+
+def test_ytdlp_vtt_segments(monkeypatch):
+    info = {
+        "subtitles": {
+            "en": [{"url": "https://example.com/caps.en.vtt", "ext": "vtt"}]
+        }
+    }
+    monkeypatch.setitem(sys.modules, "yt_dlp", _fake_ytdlp_module(info=info))
+    _fake_track_get(monkeypatch, text=FAKE_VTT)
+    segments = youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+    # Duplicate cue ("Never gonna give you up" twice) merges into one.
+    assert len(segments) == 2
+    assert segments[0]["text"] == "Never gonna give you up"
+    assert "<c." not in segments[0]["text"]  # VTT tags stripped
+    assert segments[0]["start"] == pytest.approx(1.36)
+    assert segments[1]["text"] == "Never gonna let you down"
+    assert segments[1]["start"] == pytest.approx(5.0)
+
+
+def test_ytdlp_prefers_manual_english(monkeypatch):
+    info = {
+        "automatic_captions": {
+            "en": [{"url": "https://example.com/auto.en.vtt", "ext": "vtt"}]
+        },
+        "subtitles": {
+            "en": [{"url": "https://example.com/manual.en.vtt", "ext": "vtt"}]
+        },
+    }
+    monkeypatch.setitem(sys.modules, "yt_dlp", _fake_ytdlp_module(info=info))
+    fetched = {}
+
+    class _Resp:
+        status_code = 200
+        text = FAKE_VTT
+
+        def json(self):
+            return {}
+
+    def fake_get(url, timeout=None):
+        fetched["url"] = url
+        return _Resp()
+
+    monkeypatch.setattr("app.youtube.httpx.get", fake_get)
+    youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+    assert fetched["url"] == "https://example.com/manual.en.vtt"
+
+
+def test_ytdlp_json3_segments(monkeypatch):
+    info = {
+        "subtitles": {
+            "en": [{"url": "https://example.com/caps.en.json3", "ext": "json3"}]
+        }
+    }
+    monkeypatch.setitem(sys.modules, "yt_dlp", _fake_ytdlp_module(info=info))
+    _fake_track_get(monkeypatch, payload=FAKE_JSON3)
+    segments = youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+    assert len(segments) == 2
+    assert segments[0] == {"text": "Hello world", "start": 1.0, "duration": 2.0}
+    assert segments[1]["text"] == "Second line"
+
+
+def test_ytdlp_no_subtitles(monkeypatch):
+    monkeypatch.setitem(sys.modules, "yt_dlp", _fake_ytdlp_module(info={"title": "x"}))
+    with pytest.raises(youtube.TranscriptUnavailableError, match="no subtitles"):
+        youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+
+
+def test_ytdlp_bot_check_maps_to_blocked(monkeypatch):
+    error = _FakeDownloadError(
+        "ERROR: Sign in to confirm you're not a bot. "
+        "Use --cookies-from-browser or --cookies."
+    )
+    monkeypatch.setitem(sys.modules, "yt_dlp", _fake_ytdlp_module(error=error))
+    with pytest.raises(youtube.TranscriptBlockedError, match="blocked"):
+        youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+
+
+def test_ytdlp_disabled(monkeypatch):
+    monkeypatch.setattr(youtube.settings, "YOUTUBE_YTDLP_ENABLED", False)
+    with pytest.raises(youtube.TranscriptUnavailableError, match="disabled"):
+        youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+    monkeypatch.setattr(youtube.settings, "YOUTUBE_YTDLP_ENABLED", True)
+
+
+def test_ytdlp_track_download_failure(monkeypatch):
+    info = {
+        "subtitles": {
+            "en": [{"url": "https://example.com/caps.en.vtt", "ext": "vtt"}]
+        }
+    }
+    monkeypatch.setitem(sys.modules, "yt_dlp", _fake_ytdlp_module(info=info))
+    _fake_track_get(monkeypatch, text="", status=404)
+    with pytest.raises(youtube.TranscriptUnavailableError):
+        youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+
+
+def test_fetch_transcript_chain_ytdlp_before_supadata(monkeypatch):
+    """Rasta A blocked -> yt-dlp works -> Supadata is NEVER called."""
+    monkeypatch.setattr(
+        youtube, "_fetch_transcript_api", lambda *a, **k: (_ for _ in ()).throw(
+            youtube.TranscriptBlockedError("YouTube blocked the transcript request.")
+        ),
+    )
+    monkeypatch.setattr(youtube.settings, "YOUTUBE_COOKIES_FILE", "")
+    monkeypatch.setattr(youtube.settings, "SUPADATA_API_KEY", "test-key")
+    ytdlp_segments = make_segments(n=10, step=4.0)
+    monkeypatch.setattr(youtube, "_fetch_ytdlp", lambda *a: ytdlp_segments)
+    monkeypatch.setattr(
+        youtube,
+        "_fetch_supadata",
+        lambda *a: (_ for _ in ()).throw(AssertionError("Supadata must not be called")),
+    )
+    monkeypatch.setattr(youtube, "_fetch_oembed", lambda url: {"title": "T", "channel": "C"})
+    result = youtube.fetch_transcript(VIDEO_URL)
+    assert result.source == "yt-dlp"
+    assert len(result.segments) == 10
+
+
+def test_fetch_transcript_chain_ytdlp_blocked_falls_to_supadata(monkeypatch):
+    """yt-dlp blocked -> Supadata still gets its turn."""
+    monkeypatch.setattr(
+        youtube, "_fetch_transcript_api", lambda *a, **k: (_ for _ in ()).throw(
+            youtube.TranscriptBlockedError("YouTube blocked the transcript request.")
+        ),
+    )
+    monkeypatch.setattr(youtube.settings, "YOUTUBE_COOKIES_FILE", "")
+    monkeypatch.setattr(youtube.settings, "SUPADATA_API_KEY", "test-key")
+    monkeypatch.setattr(
+        youtube, "_fetch_ytdlp", lambda *a: (_ for _ in ()).throw(
+            youtube.TranscriptBlockedError("YouTube blocked the transcript request.")
+        ),
+    )
+    supadata_segments = make_segments(n=8, step=4.0)
+    monkeypatch.setattr(
+        youtube, "_fetch_supadata", lambda *a: (supadata_segments, 32.0)
+    )
+    monkeypatch.setattr(youtube, "_fetch_oembed", lambda url: {"title": "T", "channel": "C"})
+    result = youtube.fetch_transcript(VIDEO_URL)
+    assert result.source == "supadata"
+    assert len(result.segments) == 8
+
+
+def test_ytdlp_proxy_ca_disables_cert_check(monkeypatch, tmp_path):
+    """Behind an MITM egress proxy yt-dlp gets nocheckcertificate;
+    without one, verification stays on."""
+    info = {
+        "subtitles": {
+            "en": [{"url": "https://example.com/caps.en.vtt", "ext": "vtt"}]
+        }
+    }
+    captured = {}
+
+    class _CapturingDL(_FakeYoutubeDL):
+        def __init__(self, opts):
+            super().__init__(opts, info=info)
+            captured.update(opts)
+
+    fake = _fake_ytdlp_module(info=info)
+    fake.YoutubeDL = _CapturingDL
+    monkeypatch.setitem(sys.modules, "yt_dlp", fake)
+    _fake_track_get(monkeypatch, text=FAKE_VTT)
+
+    # No proxy CA env -> verification stays on.
+    for var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        monkeypatch.delenv(var, raising=False)
+    youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+    assert "nocheckcertificate" not in captured
+
+    # Proxy CA env present -> verification off for yt-dlp only.
+    bundle = tmp_path / "ca-bundle.pem"
+    bundle.write_text("fake-ca")
+    monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
+    youtube._fetch_ytdlp(VIDEO_ID, VIDEO_URL)
+    assert captured.get("nocheckcertificate") is True
