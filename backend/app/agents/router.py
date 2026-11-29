@@ -1,0 +1,538 @@
+"""
+Agent orchestration (Phase 4 — Agentic Roadmap). ONE unified main agent.
+
+The user asks anything in plain words; the LangGraph decides what runs:
+  START -> router -> one agent node -> fact_checker -> synthesizer -> END
+
+  router:      LLM classification (qa / summary / youtube / research /
+               compare), with plain heuristics as a fallback when the
+               classification call fails or the JSON is malformed.
+  qa_agent:    the existing RAG pipeline (hybrid_retriever + reranker +
+               strict guardrail prompt) — answers from uploaded documents.
+  summary_agent: Phase 1 generate_summary for the active document.
+  youtube_agent: Phase 2 fetch_transcript + store + generate_summary.
+  research_agent: Phase 3 researcher (live web research + report).
+  compare_agent: Phase 1 summaries of two documents, then an LLM
+               comparison (differences + similarities).
+  fact_checker: verifies the draft against the retrieved evidence and
+               removes unsupported claims (see agents/factcheck.py).
+  synthesizer:  final answer + citation list.
+
+``run_agent(question, doc_ids=None)`` is the single entry point the API
+calls. It is synchronous (the Groq client and the graph are sync);
+callers run it in a thread. No LangChain chains are used — only
+langgraph + langchain-core message/state types, per the roadmap.
+"""
+import asyncio
+import json
+import logging
+import re
+from typing import Any, Dict, List, Optional
+
+from langgraph.graph import END, START, StateGraph
+
+from app.agents.factcheck import fact_check
+from app.agents.researcher import report_to_markdown, run_research
+from app.agents.state import AgentState
+from app.config import settings
+from app.hybrid_retriever import hybrid_retriever
+from app.llm import llm_client
+from app.reranker import reranker
+from app.summarizer import DocumentNotFoundError, generate_summary
+from app.vectorstore import vector_store
+from app.youtube import (
+    extract_video_id,
+    fetch_transcript,
+    store_transcript_as_document,
+)
+
+logger = logging.getLogger(__name__)
+
+INTENTS = ("qa", "summary", "youtube", "research", "compare")
+
+ROUTER_SYSTEM_PROMPT = (
+    "You route a user's message to exactly one specialist agent. Reply "
+    "with JSON only: {\"intent\": \"<one of qa, summary, youtube, "
+    "research, compare>\", \"youtube_url\": \"<url or null>\"}. No other "
+    "text.\n\n"
+    "Intents:\n"
+    "- qa: a question about an uploaded document (facts, numbers, rules, "
+    "explanations from the document).\n"
+    "- summary: the user wants a summary of a document or video "
+    "('summarize', 'summary', 'tldr', 'key points').\n"
+    "- youtube: the message contains a YouTube link — summarize that video.\n"
+    "- research: the user wants fresh facts from the live web (a company, "
+    "restaurant, product, person, or current information not in a document).\n"
+    "- compare: the user wants two documents compared ('compare', "
+    "'difference between', 'versus', 'vs').\n\n"
+    "A YouTube link always wins: if the message has one, intent is "
+    "youtube and youtube_url is that link. A summary request about a "
+    "document is 'summary', not 'qa'."
+)
+
+_YOUTUBE_URL_RE = re.compile(
+    r"https?://(?:www\.|m\.)?(?:youtube\.com/watch\?[^ \s]*|youtu\.be/[A-Za-z0-9_-]{11}[^ \s]*)"
+)
+
+ABSENCE_REFUSAL = "I couldn't find the answer in the uploaded document."
+
+_GREETING_WORDS = {"hy", "hi", "hello", "hey", "salam", "assalam", "halo"}
+_GREETING_PHRASES = {
+    "kaise ho",
+    "kya haal",
+    "good morning",
+    "good evening",
+    "who are you",
+    "what can you do",
+    "help",
+}
+
+
+def _is_greeting(question: str) -> bool:
+    clean = (question or "").strip().lower()
+    words = re.findall(r"[a-z]+", clean)
+    return (bool(words) and words[0] in _GREETING_WORDS) or clean in _GREETING_PHRASES
+
+
+def _find_youtube_url(text: str) -> Optional[str]:
+    match = _YOUTUBE_URL_RE.search(text or "")
+    return match.group(0) if match else None
+
+
+def _heuristic_intent(question: str, has_docs: bool) -> str:
+    """Plain fallback when the LLM classification fails."""
+    text = (question or "").lower()
+    if _find_youtube_url(question):
+        return "youtube"
+    if "compar" in text or " vs " in text or "versus" in text or "difference between" in text:
+        return "compare"
+    if "summar" in text or "tldr" in text or "key points" in text:
+        return "summary"
+    if any(
+        word in text
+        for word in (
+            "research",
+            "search the web",
+            "find out",
+            "look up",
+            "what is the latest",
+            "current",
+        )
+    ):
+        return "research"
+    if has_docs:
+        return "qa"
+    return "research"
+
+
+def _classify(question: str, has_docs: bool) -> Dict[str, Any]:
+    """LLM classification with a heuristic fallback."""
+    youtube_url = _find_youtube_url(question)
+    if youtube_url:
+        return {"intent": "youtube", "youtube_url": youtube_url}
+    try:
+        raw = llm_client.complete(
+            messages=[
+                {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
+                {"role": "user", "content": question},
+            ],
+            max_tokens=256,
+            temperature=0.0,
+        )
+        text = raw.strip()
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+        start, end = text.find("{"), text.rfind("}")
+        data = json.loads(text[start : end + 1]) if start != -1 and end > start else {}
+        intent = str(data.get("intent", "")).strip().lower()
+        if intent in INTENTS:
+            found_url = data.get("youtube_url") or youtube_url
+            return {"intent": intent, "youtube_url": found_url}
+    except Exception as e:
+        logger.warning(f"Router classification failed, using heuristics: {e}")
+    return {"intent": _heuristic_intent(question, has_docs), "youtube_url": youtube_url}
+
+
+def _step(node: str, message: str) -> Dict[str, str]:
+    return {"node": node, "message": message}
+
+
+# ---------------------------------------------------------------------------
+# Nodes
+# ---------------------------------------------------------------------------
+
+
+def router_node(state: AgentState) -> Dict[str, Any]:
+    question = state.get("question", "")
+    doc_ids = state.get("doc_ids") or []
+    has_docs = bool(doc_ids) or bool(vector_store.get_all_documents())
+    result = _classify(question, has_docs)
+    intent = result["intent"]
+    label = {
+        "qa": "document Q&A",
+        "summary": "document summary",
+        "youtube": "YouTube summary",
+        "research": "web research",
+        "compare": "document comparison",
+    }.get(intent, intent)
+    return {
+        "intent": intent,
+        "youtube_url": result.get("youtube_url"),
+        "steps": [_step("router", f"Router chose {label}.")],
+    }
+
+
+def qa_node(state: AgentState) -> Dict[str, Any]:
+    question = state.get("question", "")
+    doc_id = (state.get("doc_ids") or [None])[0]
+    try:
+        candidates = hybrid_retriever.retrieve(query=question, doc_id=doc_id)
+        chunks = reranker.rerank(
+            query=question, candidates=candidates, top_k=settings.TOP_K_RERANK
+        )
+    except Exception as e:
+        logger.error(f"QA retrieval failed: {e}", exc_info=True)
+        chunks = []
+    if not chunks:
+        draft = ABSENCE_REFUSAL
+    else:
+        prompt = llm_client.format_prompt(question, chunks)
+        if "[CONTEXT START]" in prompt:
+            system_prompt, _, user_prompt = prompt.partition("[CONTEXT START]")
+            messages = [
+                {"role": "system", "content": system_prompt.strip()},
+                {"role": "user", "content": "[CONTEXT START]" + user_prompt},
+            ]
+        else:
+            messages = [{"role": "user", "content": prompt}]
+        draft = llm_client.complete(messages, max_tokens=2048, temperature=0.1)
+    return {
+        "draft": draft,
+        "chunks": chunks,
+        "steps": [_step("qa_agent", f"Answered from {len(chunks)} verified document chunk(s).")],
+    }
+
+
+def _summary_draft(summary: Dict[str, Any]) -> str:
+    lines = [summary.get("tldr", "")]
+    for point in summary.get("key_points") or []:
+        lines.append(f"- {point}")
+    for item in summary.get("numbers_dates") or []:
+        lines.append(f"- {item}")
+    for item in summary.get("action_items") or []:
+        lines.append(f"- Action: {item}")
+    return "\n".join(line for line in lines if line.strip())
+
+
+def _first_doc_id(doc_ids: List[str]) -> Optional[str]:
+    if doc_ids:
+        return doc_ids[0]
+    docs = vector_store.get_all_documents()
+    return docs[0].get("doc_id") if docs else None
+
+
+def summary_node(state: AgentState) -> Dict[str, Any]:
+    doc_id = _first_doc_id(state.get("doc_ids") or [])
+    if not doc_id:
+        return {
+            "draft": "No document has been uploaded yet. Upload a document first, then ask for a summary.",
+            "steps": [_step("summarizer_agent", "No document available to summarize.")],
+        }
+    try:
+        summary = generate_summary(doc_id, detail="short")
+    except DocumentNotFoundError:
+        return {
+            "draft": "I couldn't find that document. It may have been deleted — please upload it again.",
+            "steps": [_step("summarizer_agent", "Document not found.")],
+        }
+    chunks = vector_store.get_all_chunks_for_doc(doc_id)
+    return {
+        "draft": _summary_draft(summary),
+        "chunks": chunks,
+        "steps": [_step("summarizer_agent", f"Summary ready for '{summary.get('filename', doc_id)}'.")],
+    }
+
+
+def youtube_node(state: AgentState) -> Dict[str, Any]:
+    url = state.get("youtube_url") or _find_youtube_url(state.get("question", "")) or ""
+    try:
+        video_id = extract_video_id(url)
+    except ValueError as e:
+        return {
+            "draft": str(e),
+            "steps": [_step("youtube_agent", "The YouTube link was not valid.")],
+        }
+    transcript = fetch_transcript(url)
+    doc_id, _count, _cached = store_transcript_as_document(
+        transcript.video_id, transcript.title, transcript.segments
+    )
+    summary = generate_summary(doc_id, detail="short")
+    chunks = vector_store.get_all_chunks_for_doc(doc_id)
+    draft = (
+        f"Video: {transcript.title} ({transcript.channel})\n\n"
+        + _summary_draft(summary)
+    )
+    return {
+        "draft": draft,
+        "chunks": chunks,
+        "steps": [
+            _step("youtube_agent", f"Transcript fetched ({transcript.source}), summary ready.")
+        ],
+    }
+
+
+async def _collect_research(query: str):
+    """Run the async researcher generator and return (report, steps)."""
+    report: Optional[Dict[str, Any]] = None
+    steps: List[Dict[str, str]] = []
+    async for event in run_research(query):
+        if event.get("type") == "step":
+            steps.append(_step("researcher_agent", event.get("step", "")))
+        elif event.get("type") == "report":
+            report = event.get("report") or {}
+    return report, steps
+
+
+def research_node(state: AgentState) -> Dict[str, Any]:
+    question = state.get("question", "")
+    report, agent_steps = asyncio.run(_collect_research(question))
+    if not report:
+        return {
+            "draft": "Web research returned no results. Try a different topic.",
+            "steps": agent_steps
+            or [_step("researcher_agent", "Web research returned no results.")],
+        }
+    pages = report.get("pages") or []
+    web_results = [
+        {"title": p.get("title", ""), "link": p.get("link", ""), "text": p.get("text", "")}
+        for p in pages
+    ]
+    return {
+        "draft": report_to_markdown(report),
+        "report": report,
+        "web_results": web_results,
+        "steps": agent_steps
+        or [_step("researcher_agent", "Web research complete.")],
+    }
+
+
+def compare_node(state: AgentState) -> Dict[str, Any]:
+    doc_ids = list(state.get("doc_ids") or [])
+    if len(doc_ids) < 2:
+        docs = vector_store.get_all_documents()
+        doc_ids = [d.get("doc_id") for d in docs if d.get("doc_id")][:2]
+    if len(doc_ids) < 2:
+        return {
+            "draft": "Comparison needs two documents. Upload a second document first, then ask me to compare them.",
+            "steps": [_step("compare_agent", "Only one document available — comparison needs two.")],
+        }
+    summaries = []
+    all_chunks: List[Dict[str, Any]] = []
+    for doc_id in doc_ids[:2]:
+        try:
+            summaries.append(generate_summary(doc_id, detail="short"))
+        except DocumentNotFoundError:
+            summaries.append({"filename": doc_id, "tldr": "Summary unavailable.", "key_points": []})
+        all_chunks.extend(vector_store.get_all_chunks_for_doc(doc_id))
+    first, second = summaries[0], summaries[1]
+    draft = llm_client.complete(
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You compare two documents using ONLY their summaries below. "
+                    "Write a short comparison: what is the same, what is "
+                    "different, and the key numbers for each. Quote numbers "
+                    "exactly as written. Do not invent anything."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"Document A ({first.get('filename', '')}):\n"
+                    f"{first.get('tldr', '')}\n"
+                    + "\n".join(f"- {p}" for p in first.get("key_points") or [])
+                    + f"\n\nDocument B ({second.get('filename', '')}):\n"
+                    f"{second.get('tldr', '')}\n"
+                    + "\n".join(f"- {p}" for p in second.get("key_points") or [])
+                ),
+            },
+        ],
+        max_tokens=2048,
+        temperature=0.1,
+    )
+    return {
+        "draft": draft,
+        "chunks": all_chunks,
+        "steps": [
+            _step(
+                "compare_agent",
+                f"Compared '{first.get('filename', '')}' with '{second.get('filename', '')}'.",
+            )
+        ],
+    }
+
+
+def factcheck_node(state: AgentState) -> Dict[str, Any]:
+    draft = state.get("draft", "")
+    if draft.strip() == ABSENCE_REFUSAL:
+        return {
+            "answer": draft,
+            "verification": {
+                "checked": 0,
+                "supported": 0,
+                "removed": 0,
+                "status": "no answer found in documents",
+                "notes": ["The document does not contain an answer."],
+            },
+            "steps": [_step("fact_checker", "No answer to verify — the document has no matching facts.")],
+        }
+    result = fact_check(
+        draft,
+        state.get("chunks") or [],
+        state.get("web_results") or [],
+    )
+    return {
+        "answer": result["answer"],
+        "verification": {
+            "checked": result["checked"],
+            "supported": result["supported"],
+            "removed": result["removed"],
+            "status": result["status"],
+            "notes": result["notes"],
+        },
+        "steps": [
+            _step(
+                "fact_checker",
+                f"Fact-check: {result['supported']}/{result['checked']} claims supported"
+                + (f", {result['removed']} removed." if result["removed"] else "."),
+            )
+        ],
+    }
+
+
+def synthesizer_node(state: AgentState) -> Dict[str, Any]:
+    sources: List[Dict[str, Any]] = []
+    for chunk in state.get("chunks") or []:
+        sources.append(
+            {
+                "chunk_id": chunk.get("chunk_id"),
+                "doc_id": chunk.get("doc_id"),
+                "filename": chunk.get("filename"),
+                "page_number": chunk.get("page_number", 1),
+                "text": (chunk.get("text") or "")[:400],
+                "score": chunk.get("rerank_score", chunk.get("score", 0.0)),
+                "source_type": chunk.get("source", "hybrid"),
+            }
+        )
+    report = state.get("report") or {}
+    for src in report.get("sources") or []:
+        sources.append(
+            {"title": src.get("title", ""), "link": src.get("link", ""), "source_type": "web"}
+        )
+    answer = state.get("answer") or state.get("draft") or ""
+    return {
+        "answer": answer,
+        "sources": sources,
+        "steps": [_step("synthesizer", "Final answer assembled with citations.")],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Graph
+# ---------------------------------------------------------------------------
+
+
+def _route_after_router(state: AgentState) -> str:
+    return state.get("intent") or "qa"
+
+
+def build_graph():
+    graph = StateGraph(AgentState)
+    graph.add_node("router", router_node)
+    graph.add_node("qa_agent", qa_node)
+    graph.add_node("summary_agent", summary_node)
+    graph.add_node("youtube_agent", youtube_node)
+    graph.add_node("research_agent", research_node)
+    graph.add_node("compare_agent", compare_node)
+    graph.add_node("fact_checker", factcheck_node)
+    graph.add_node("synthesizer", synthesizer_node)
+    graph.add_edge(START, "router")
+    graph.add_conditional_edges(
+        "router",
+        _route_after_router,
+        {
+            "qa": "qa_agent",
+            "summary": "summary_agent",
+            "youtube": "youtube_agent",
+            "research": "research_agent",
+            "compare": "compare_agent",
+        },
+    )
+    for agent in (
+        "qa_agent",
+        "summary_agent",
+        "youtube_agent",
+        "research_agent",
+        "compare_agent",
+    ):
+        graph.add_edge(agent, "fact_checker")
+    graph.add_edge("fact_checker", "synthesizer")
+    graph.add_edge("synthesizer", END)
+    return graph.compile()
+
+
+_graph = build_graph()
+
+
+def run_agent(question: str, doc_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Run the unified agent on ``question``.
+
+    Returns {answer, intent, steps, sources, verification}.
+    Greetings are answered directly without the graph.
+    """
+    question = (question or "").strip()
+    if not question:
+        raise ValueError("Question cannot be empty.")
+    if _is_greeting(question):
+        return {
+            "answer": (
+                "Hello! I am DocuMind's main agent. Ask me anything — a "
+                "question about your documents, a summary, a YouTube video "
+                "link, or a web research topic — and I will route it to the "
+                "right specialist and verify the answer before replying."
+            ),
+            "intent": "greeting",
+            "steps": [_step("router", "Greeting — answered directly.")],
+            "sources": [],
+            "verification": {
+                "checked": 0,
+                "supported": 0,
+                "removed": 0,
+                "status": "skipped — greeting",
+                "notes": [],
+            },
+        }
+    initial: AgentState = {
+        "question": question,
+        "doc_ids": list(doc_ids or []),
+        "chunks": [],
+        "web_results": [],
+        "steps": [],
+        "sources": [],
+    }
+    final = _graph.invoke(initial)
+    return {
+        "answer": final.get("answer") or final.get("draft") or "",
+        "intent": final.get("intent", "qa"),
+        "steps": final.get("steps") or [],
+        "sources": final.get("sources") or [],
+        "verification": final.get("verification")
+        or {
+            "checked": 0,
+            "supported": 0,
+            "removed": 0,
+            "status": "unchecked",
+            "notes": [],
+        },
+    }

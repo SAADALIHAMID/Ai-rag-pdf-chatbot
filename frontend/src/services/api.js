@@ -145,6 +145,97 @@ export async function fetchYoutubeUsage() {
   }
 }
 
+/**
+ * Web Research agent (Phase 3): stream live steps + final report via SSE.
+ * Callbacks: onStep(stepText), onReport(report), onError(error).
+ * Events from the backend: "step" | "report" | "done" | "error".
+ */
+export async function streamResearch(query, context, callbacks = {}) {
+  const { onStep, onReport, onDone, onError } = callbacks;
+  try {
+    const response = await fetch(`${API_BASE}/research`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ query, context: context || null }),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.detail || "Research request failed");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let currentEvent = null;
+    let reportFired = false;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (trimmed.startsWith("event:")) {
+          currentEvent = trimmed.replace("event:", "").trim();
+        } else if (trimmed.startsWith("data:")) {
+          const rawData = trimmed.replace("data:", "").trim();
+          try {
+            const data = JSON.parse(rawData);
+            if (currentEvent === "step" && onStep) onStep(data.step || "");
+            else if (currentEvent === "report" && data.report) {
+              reportFired = true;
+              if (onReport) onReport(data.report);
+            } else if (currentEvent === "error") {
+              throw new Error(data.error || "Research failed");
+            } else if (currentEvent === "done" && onDone) onDone();
+          } catch (e) {
+            if (e.message && e.message !== "Research failed") {
+              console.error("Research SSE parse error:", e, rawData);
+            } else if (currentEvent === "error") {
+              throw e;
+            }
+          }
+        }
+      }
+    }
+    if (!reportFired && onDone) onDone();
+  } catch (err) {
+    console.error("streamResearch error:", err);
+    if (onError) onError(err);
+  }
+}
+
+/**
+ * Unified main agent (Phase 4): one endpoint, the router picks the
+ * specialist. Returns { answer, intent, steps, sources, verification,
+ * total_time } — not streamed; the step timeline arrives with the answer.
+ */
+export async function agentChat(message, docId) {
+  const res = await fetch(`${API_BASE}/agent/chat`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ message, doc_id: docId || null }),
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Agent request failed");
+  }
+
+  return await res.json();
+}
+
 export async function uploadDocument(file, onProgressUpdate) {
   const formData = new FormData();
   formData.append("file", file);

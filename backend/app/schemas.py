@@ -101,3 +101,45 @@ class YoutubeUsageResponse(BaseModel):
     used: int
     limit: int
     remaining: int
+
+
+class ResearchRequest(BaseModel):
+    query: str = Field(..., description="Topic to research on the live web (restaurant, company, product, person)")
+    context: Optional[str] = Field(None, description="Optional extra context from the user")
+
+
+class ResearchSource(BaseModel):
+    title: str
+    link: str
+
+
+class ResearchReport(BaseModel):
+    query: str
+    overview: str
+    reviews_good: List[str] = Field(default_factory=list)
+    reviews_bad: List[str] = Field(default_factory=list)
+    menu_prices: str = "Not found"
+    competitors: List[str] = Field(default_factory=list)
+    ai_opportunity: str = "Not found"
+    sources: List[ResearchSource] = Field(default_factory=list)
+    pages_read: int = 0
+    searches: int = 0
+
+
+class AgentChatRequest(BaseModel):
+    message: str = Field(..., description="Plain-words request for the main agent")
+    doc_id: Optional[str] = Field(None, description="Active document id, when the request is about a document")
+
+
+class AgentStep(BaseModel):
+    node: str
+    message: str
+
+
+class AgentChatResponse(BaseModel):
+    answer: str
+    intent: str
+    steps: List[AgentStep] = Field(default_factory=list)
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+    verification: Dict[str, Any] = Field(default_factory=dict)
+    total_time: float = 0.0

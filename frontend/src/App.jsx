@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Header from './components/Header';
 import FileUploader from './components/FileUploader';
 import YouTubeSummarizer from './components/YouTubeSummarizer';
+import ResearchPanel from './components/ResearchPanel';
 import ChatWindow from './components/ChatWindow';
 import CitationDrawer from './components/CitationDrawer';
 import SummaryPanel from './components/SummaryPanel';
@@ -26,7 +27,8 @@ export default function App() {
   });
   // Document whose summary panel is open (null = closed).
   const [summaryDoc, setSummaryDoc] = useState(null);
-  // Sidebar tab: uploaded documents or the YouTube summarizer (Phase 2).
+  // Sidebar tab: uploaded documents, the YouTube summarizer (Phase 2)
+  // or the web research agent (Phase 3).
   const [sidebarTab, setSidebarTab] = useState('documents');
 
   const loadInitialData = async () => {
@@ -133,11 +135,12 @@ export default function App() {
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
-          {/* Sidebar tab switcher: Documents | YouTube */}
+          {/* Sidebar tab switcher: Documents | YouTube | Research */}
           <div className="flex rounded-xl bg-slate-200/70 p-1 shrink-0" role="tablist" aria-label="Sidebar">
             {[
               { id: 'documents', label: 'Documents' },
               { id: 'youtube', label: 'YouTube' },
+              { id: 'research', label: 'Research' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -161,6 +164,8 @@ export default function App() {
               onSummarize={setSummaryDoc}
               onVideoReady={handleYoutubeReady}
             />
+          ) : sidebarTab === 'research' ? (
+            <ResearchPanel />
           ) : (
             <FileUploader
               onUploadComplete={handleUploadComplete}

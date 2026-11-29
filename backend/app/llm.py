@@ -3,10 +3,58 @@ import os
 import json
 import logging
 import asyncio
+import time
 from groq import Groq
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _is_rate_limit_error(error: Exception) -> bool:
+    """True for Groq 429 rate-limit errors (SDK or message text)."""
+    if getattr(error, "status_code", None) == 429:
+        return True
+    text = str(error).lower()
+    return "429" in text or "rate_limit" in text or "rate limit" in text
+
+
+def _retry_after_seconds(error: Exception) -> float:
+    """Seconds Groq asks us to wait ("try again in 6.7s"), clamped 2-20s."""
+    import re as _re
+
+    match = _re.search(r"try again in ([0-9.]+)s", str(error))
+    if match:
+        try:
+            return max(2.0, min(20.0, float(match.group(1))))
+        except ValueError:
+            pass
+    return 8.0
+
+
+def _call_with_rate_limit_retry(call):
+    """Run a Groq call, retrying up to 2 extra times on 429 rate limits.
+
+    The free tier is 8,000 tokens/minute, and a research job's tool loop
+    can brush against it. Groq's own message says how long to wait.
+    """
+    last_error: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            return call()
+        except Exception as e:
+            last_error = e
+            if _is_rate_limit_error(e) and attempt < 2:
+                delay = _retry_after_seconds(e)
+                logger.warning(
+                    "Groq rate limit (429); retrying in %ss (attempt %s/3)",
+                    delay,
+                    attempt + 1,
+                )
+                time.sleep(delay)
+                continue
+            raise
+    raise last_error  # pragma: no cover - loop always returns or raises
+
 
 class GroqLLMClient:
     def __init__(self):
@@ -61,12 +109,14 @@ class GroqLLMClient:
             )
         budget = max_tokens
         for _attempt in range(2):
-            chat_completion = client.chat.completions.create(
-                messages=messages,
-                model=settings.GROQ_MODEL,
-                temperature=temperature,
-                max_tokens=budget,
-                stream=False,
+            chat_completion = _call_with_rate_limit_retry(
+                lambda: client.chat.completions.create(
+                    messages=messages,
+                    model=settings.GROQ_MODEL,
+                    temperature=temperature,
+                    max_tokens=budget,
+                    stream=False,
+                )
             )
             choice = chat_completion.choices[0]
             content = (choice.message.content or "").strip()
@@ -75,6 +125,72 @@ class GroqLLMClient:
             if choice.finish_reason == "length" and budget < 4096:
                 logger.warning(
                     "Groq returned empty content (finish=length, budget=%s); "
+                    "retrying with %s",
+                    budget,
+                    budget * 2,
+                )
+                budget *= 2
+                continue
+            raise RuntimeError("Groq returned an empty response.")
+        raise RuntimeError("Groq returned an empty response.")
+
+    def complete_with_tools(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        max_tokens: int = 2048,
+        temperature: float = 0.1,
+    ) -> Dict[str, Any]:
+        """One Groq chat call with OpenAI-compatible tool calling.
+
+        Returns {"content": str, "tool_calls": [{id, name, arguments}]}.
+        ``arguments`` is already parsed to a dict ({} on parse failure).
+        Raises RuntimeError when no API key is configured or the model
+        returns neither content nor tool calls. Mirrors complete()'s
+        retry: an empty content-only reply with finish_reason "length"
+        is retried once with double the budget.
+        """
+        client = self.get_client()
+        if client is None:
+            raise RuntimeError(
+                "GROQ_API_KEY is not configured. Add it to the .env file."
+            )
+        budget = max_tokens
+        for _attempt in range(2):
+            chat_completion = _call_with_rate_limit_retry(
+                lambda: client.chat.completions.create(
+                    messages=messages,
+                    model=settings.GROQ_MODEL,
+                    temperature=temperature,
+                    max_tokens=budget,
+                    tools=tools,
+                    tool_choice="auto",
+                    stream=False,
+                )
+            )
+            choice = chat_completion.choices[0]
+            message = choice.message
+            content = (message.content or "").strip()
+            tool_calls = []
+            for call in getattr(message, "tool_calls", None) or []:
+                try:
+                    arguments = json.loads(call.function.arguments or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    arguments = {}
+                if not isinstance(arguments, dict):
+                    arguments = {}
+                tool_calls.append(
+                    {
+                        "id": call.id,
+                        "name": call.function.name,
+                        "arguments": arguments,
+                    }
+                )
+            if content or tool_calls:
+                return {"content": content, "tool_calls": tool_calls}
+            if choice.finish_reason == "length" and budget < 8192:
+                logger.warning(
+                    "Groq tool call returned empty (finish=length, budget=%s); "
                     "retrying with %s",
                     budget,
                     budget * 2,
