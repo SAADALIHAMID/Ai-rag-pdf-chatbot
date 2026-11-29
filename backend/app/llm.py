@@ -112,9 +112,10 @@ class GroqLLMClient:
                 await asyncio.sleep(0.015)
             return
 
-        # If no chunks were found at all
+        # If no chunks were found at all — reply in English (same wording
+        # as the ABSENCE RULE in STRICT_PROMPT_TEMPLATE).
         if not top_chunks:
-            yield "Mujhe is ka jawab uploaded document me nahi mila."
+            yield "I couldn't find the answer in the uploaded document."
             return
 
         client = self.get_client()
