@@ -83,8 +83,9 @@ class ChromaVectorStore:
             batch = chunks[i:i + batch_size]
             ids = [c["chunk_id"] for c in batch]
             documents = [c["text"] for c in batch]
-            metadatas = [
-                {
+            metadatas = []
+            for c in batch:
+                meta = {
                     "doc_id": c["doc_id"],
                     "filename": c["filename"],
                     "page_number": c["page_number"],
@@ -92,8 +93,12 @@ class ChromaVectorStore:
                     "file_hash": file_hash,
                     "total_pages": total_pages
                 }
-                for c in batch
-            ]
+                # YouTube chunks carry the transcript timestamp (seconds
+                # into the video). ChromaDB rejects None metadata values,
+                # so only include the key when a value is present.
+                if c.get("start_seconds") is not None:
+                    meta["start_seconds"] = float(c["start_seconds"])
+                metadatas.append(meta)
 
             # Vectorize batch locally
             embeddings = embedding_engine.embed_documents(documents)
@@ -146,7 +151,8 @@ class ChromaVectorStore:
                     "page_number": meta.get("page_number", 1),
                     "text": doc_text,
                     "score": float(sim_score),
-                    "source": "dense_vector"
+                    "source": "dense_vector",
+                    "start_seconds": meta.get("start_seconds")
                 })
 
         return candidates
@@ -188,7 +194,8 @@ class ChromaVectorStore:
                     "doc_id": results["metadatas"][i].get("doc_id", ""),
                     "filename": results["metadatas"][i].get("filename", ""),
                     "page_number": results["metadatas"][i].get("page_number", 1),
-                    "text": results["documents"][i]
+                    "text": results["documents"][i],
+                    "start_seconds": results["metadatas"][i].get("start_seconds")
                 })
         return chunks
 

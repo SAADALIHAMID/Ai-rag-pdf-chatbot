@@ -97,6 +97,54 @@ export async function deleteDocument(docId) {
   }
 }
 
+/**
+ * YouTube summarizer (Phase 2): start an async summary job for a video.
+ * Returns { job_id, status } — poll fetchYoutubeJob until done/error.
+ */
+export async function requestYoutubeSummary(url, detail = "short") {
+  const res = await fetch(`${API_BASE}/youtube/summary`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ url, detail }),
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "YouTube summary request failed");
+  }
+
+  return await res.json();
+}
+
+export async function fetchYoutubeJob(jobId) {
+  const res = await fetch(`${API_BASE}/youtube/summary/${jobId}`, {
+    headers: getAuthHeaders(),
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Failed to fetch YouTube job");
+  }
+
+  return await res.json();
+}
+
+export async function fetchYoutubeUsage() {
+  try {
+    const res = await fetch(`${API_BASE}/youtube/usage`, {
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) throw new Error("Failed to fetch YouTube usage");
+    return await res.json();
+  } catch (err) {
+    console.error("fetchYoutubeUsage error:", err);
+    return null;
+  }
+}
+
 export async function uploadDocument(file, onProgressUpdate) {
   const formData = new FormData();
   formData.append("file", file);

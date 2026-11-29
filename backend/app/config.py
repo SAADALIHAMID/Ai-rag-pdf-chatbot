@@ -6,6 +6,15 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("TORCH_NUM_THREADS", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+# Proxy bypass lists: some sandboxes set bracketed IPv6 literals (e.g.
+# "[::1]") in NO_PROXY/no_proxy, which httpx cannot parse and which then
+# breaks outbound calls (oEmbed, Supadata). Drop those entries only.
+for _var in ("NO_PROXY", "no_proxy"):
+    _val = os.environ.get(_var)
+    if _val:
+        _kept = [p for p in _val.split(",") if not p.strip().startswith("[")]
+        os.environ[_var] = ",".join(_kept)
+
 from pathlib import Path
 from pydantic_settings import BaseSettings
 
@@ -58,6 +67,19 @@ class Settings(BaseSettings):
     # Map step: at most this many groups per summary (extra chunks are
     # evenly sampled across the document so coverage stays whole-doc).
     SUMMARY_MAX_MAP_GROUPS: int = 12
+
+    # YouTube Summarizer (Phase 2) Configuration
+    # Supadata API key for the hosted transcript fallback (v1: optional —
+    # the app works without it using the free transcript library only).
+    SUPADATA_API_KEY: str = ""
+    # Maximum video length accepted, in minutes. Longer videos are
+    # rejected before any transcript/summary work starts.
+    YOUTUBE_MAX_MINUTES: int = 30
+    # Monthly quota: completed YouTube summaries per calendar month.
+    YOUTUBE_MONTHLY_LIMIT: int = 100
+    # Optional cookies.txt (Mozilla format) for the transcript library.
+    # Use a THROWAWAY Google account's cookies, never the main account's.
+    YOUTUBE_COOKIES_FILE: str = ""
     
     # Strict Guardrail System Prompt
     STRICT_PROMPT_TEMPLATE: str = """SYSTEM INSTRUCTION:
