@@ -32,7 +32,9 @@ so the 512 MB Render RAM limit is not a problem here.
 
 Limits (user-approved):
   - 100 completed summaries per calendar month (``youtube_usage.json``).
-  - One active YouTube job at a time (asyncio lock).
+  - Multiple YouTube jobs may run at the same time (the old
+    one-job-at-a-time lock was removed 30 Nov 2026 — multi-agent
+    parallel sessions).
   - 30 minutes maximum video length (``YOUTUBE_MAX_MINUTES``).
 All user-facing messages are in English.
 """
@@ -67,6 +69,7 @@ from youtube_transcript_api._errors import (
     YouTubeTranscriptApiException,
 )
 
+from app import store
 from app.celery_app import update_task_progress
 from app.chunker import chunk_pages_data
 from app.config import settings
@@ -1078,33 +1081,17 @@ def _increment_usage() -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Job state + runner (one active job at a time)
+# Job state + runner (multiple jobs run at the same time — the old
+# one-job-at-a-time asyncio lock was removed 30 Nov 2026, Saad's
+# multi-agent vision: one agent running must not stop the others.
+# The 100/month quota and the 30-minute cap still apply.)
 # ---------------------------------------------------------------------------
 
 _youtube_jobs: Dict[str, Dict[str, Any]] = {}
-# The single-job lock is created lazily per event loop: the app runs one
-# loop in production, but tests mix asyncio.run() and the TestClient
-# portal, and an asyncio.Lock bound to one loop cannot be used in another.
-_youtube_lock: Optional[asyncio.Lock] = None
-_youtube_lock_loop: Any = None
-
-
-def _get_youtube_lock() -> asyncio.Lock:
-    global _youtube_lock, _youtube_lock_loop
-    loop = asyncio.get_running_loop()
-    if _youtube_lock is None or _youtube_lock_loop is not loop:
-        _youtube_lock = asyncio.Lock()
-        _youtube_lock_loop = loop
-    return _youtube_lock
 
 
 def get_youtube_job(job_id: str) -> Optional[Dict[str, Any]]:
     return _youtube_jobs.get(job_id)
-
-
-def youtube_busy() -> bool:
-    """True while a YouTube job is running (one active job at a time)."""
-    return bool(_youtube_lock is not None and _youtube_lock.locked())
 
 
 def init_youtube_job(job_id: str) -> None:
@@ -1134,6 +1121,28 @@ def _set_job(
     if error is not None:
         job["error"] = error
     _youtube_jobs[job_id] = job
+    # Mirror into the saved run (multi-agent History): the run id IS
+    # the job id, so the same id polls the job and reopens the run.
+    # A store failure must never break the job state.
+    try:
+        if result is not None:
+            title = result.get("title") if isinstance(result, dict) else None
+            store.update_run(
+                job_id,
+                status=status,
+                stage=stage,
+                progress=progress,
+                result=result,
+                result_summary=title,
+            )
+        elif error is not None:
+            store.update_run(
+                job_id, status=status, stage=stage, progress=progress, error=error
+            )
+        else:
+            store.update_run(job_id, status=status, stage=stage, progress=progress)
+    except Exception:
+        logger.debug("Run mirror failed for YouTube job %s", job_id, exc_info=True)
     mirror_status = {
         "pending": "queued",
         "processing": "processing",
@@ -1154,141 +1163,140 @@ async def run_youtube_job(job_id: str, url: str, detail: str) -> None:
     next to the summary cache; chat indexes it on first use
     (``ensure_indexed_for_chat``).
 
-    Runs as a FastAPI background task; holds the single-job lock for the
-    whole run. Blocking work (network) runs in a thread so the event
-    loop stays free.
+    Runs as a FastAPI background task. Several jobs may run at the
+    same time (no single-job lock). Blocking work (network) runs in
+    a thread so the event loop stays free. Job state is mirrored
+    into the saved run (see ``_set_job``).
     """
-    lock = _get_youtube_lock()
-    async with lock:
-        doc_id = ""
-        filename = url
-        try:
-            video_id = extract_video_id(url)
-            doc_id = f"yt_{video_id}"
-            _set_job(job_id, "processing", "Checking video", 5, doc_id, filename)
+    doc_id = ""
+    filename = url
+    try:
+        video_id = extract_video_id(url)
+        doc_id = f"yt_{video_id}"
+        _set_job(job_id, "processing", "Checking video", 5, doc_id, filename)
 
-            # Fast path: already summarized — return the cached result
-            # without re-fetching and without counting quota. Chapters
-            # rebuild from the cached transcript segments.
-            cached = load_transcript_cache(doc_id)
-            if cached is not None:
-                try:
-                    summary = get_cached_summary(doc_id, detail)
-                except SummaryNotGeneratedError:
-                    summary = None
-                if summary is not None:
-                    meta = await asyncio.to_thread(_fetch_oembed, url)
-                    result = {
-                        "video_id": video_id,
-                        "url": url,
-                        "title": summary.get("filename", f"YouTube video {video_id}"),
-                        "channel": meta.get("channel", ""),
-                        "thumbnail_url": meta.get("thumbnail_url", ""),
-                        "duration_seconds": cached.get("duration_seconds"),
-                        "doc_id": doc_id,
-                        "summary": summary,
-                        "chapters": build_chapters(cached["segments"]),
-                    }
-                    _set_job(
-                        job_id, "done", "Summary loaded from cache", 100,
-                        doc_id, result["title"], result=result,
-                    )
-                    return
-
-            # Segments: reuse the cached transcript when present (a
-            # re-run for another detail level), otherwise fetch.
-            if cached is not None:
-                segments = cached["segments"]
-                title = cached.get("title") or f"YouTube video {video_id}"
-                channel = cached.get("channel", "")
-                thumbnail_url = cached.get("thumbnail_url", "")
-                duration = cached.get("duration_seconds")
-                source = "transcript_cache"
-                filename = title
-            else:
+        # Fast path: already summarized — return the cached result
+        # without re-fetching and without counting quota. Chapters
+        # rebuild from the cached transcript segments.
+        cached = load_transcript_cache(doc_id)
+        if cached is not None:
+            try:
+                summary = get_cached_summary(doc_id, detail)
+            except SummaryNotGeneratedError:
+                summary = None
+            if summary is not None:
+                meta = await asyncio.to_thread(_fetch_oembed, url)
+                result = {
+                    "video_id": video_id,
+                    "url": url,
+                    "title": summary.get("filename", f"YouTube video {video_id}"),
+                    "channel": meta.get("channel", ""),
+                    "thumbnail_url": meta.get("thumbnail_url", ""),
+                    "duration_seconds": cached.get("duration_seconds"),
+                    "doc_id": doc_id,
+                    "summary": summary,
+                    "chapters": build_chapters(cached["segments"]),
+                }
                 _set_job(
-                    job_id, "processing", "Fetching transcript", 15, doc_id, filename
+                    job_id, "done", "Summary loaded from cache", 100,
+                    doc_id, result["title"], result=result,
                 )
-                transcript = await asyncio.to_thread(fetch_transcript, url)
-                segments = transcript.segments
-                title = transcript.title
-                channel = transcript.channel
-                thumbnail_url = transcript.thumbnail_url
-                duration = transcript.duration_seconds
-                source = transcript.source
-                filename = title
+                return
 
-            # Length cap — checked before any LLM work, so a too-long
-            # video burns no summary credits.
-            # NOTE: for Supadata AI mode the transcript itself may already
-            # have cost credits before the length is known; the cap still
-            # stops all further work.
-            if duration is not None and duration > settings.YOUTUBE_MAX_MINUTES * 60:
-                raise VideoTooLongError(
-                    f"This video is {int(duration // 60)} minutes long. "
-                    f"Videos over {settings.YOUTUBE_MAX_MINUTES} minutes are "
-                    "not supported yet."
-                )
-
-            # Chunk in memory (no embedding, no ChromaDB) and cache the
-            # transcript for the fast path and first-chat indexing.
-            chunks = await asyncio.to_thread(
-                build_text_chunks, video_id, title, segments
-            )
-            total_pages = max(
-                (c.get("page_number", 1) for c in chunks), default=0
-            )
-            save_transcript_cache(
-                doc_id, video_id, title, channel, thumbnail_url, duration,
-                segments, len(chunks), total_pages,
-            )
-            logger.info(
-                f"YouTube {video_id}: {len(chunks)} text chunks "
-                f"(source={source}, no indexing yet)"
-            )
-
+        # Segments: reuse the cached transcript when present (a
+        # re-run for another detail level), otherwise fetch.
+        if cached is not None:
+            segments = cached["segments"]
+            title = cached.get("title") or f"YouTube video {video_id}"
+            channel = cached.get("channel", "")
+            thumbnail_url = cached.get("thumbnail_url", "")
+            duration = cached.get("duration_seconds")
+            source = "transcript_cache"
+            filename = title
+        else:
             _set_job(
-                job_id, "processing", "Summarizing video", 70, doc_id, filename
+                job_id, "processing", "Fetching transcript", 15, doc_id, filename
             )
-            summary = await generate_summary_from_chunks(
-                chunks, doc_id, title, detail=detail
+            transcript = await asyncio.to_thread(fetch_transcript, url)
+            segments = transcript.segments
+            title = transcript.title
+            channel = transcript.channel
+            thumbnail_url = transcript.thumbnail_url
+            duration = transcript.duration_seconds
+            source = transcript.source
+            filename = title
+
+        # Length cap — checked before any LLM work, so a too-long
+        # video burns no summary credits.
+        # NOTE: for Supadata AI mode the transcript itself may already
+        # have cost credits before the length is known; the cap still
+        # stops all further work.
+        if duration is not None and duration > settings.YOUTUBE_MAX_MINUTES * 60:
+            raise VideoTooLongError(
+                f"This video is {int(duration // 60)} minutes long. "
+                f"Videos over {settings.YOUTUBE_MAX_MINUTES} minutes are "
+                "not supported yet."
             )
 
-            chapters = build_chapters(segments)
-            result = {
-                "video_id": video_id,
-                "url": url,
-                "title": title,
-                "channel": channel,
-                "thumbnail_url": thumbnail_url,
-                "duration_seconds": duration,
-                "doc_id": doc_id,
-                "summary": summary,
-                "chapters": chapters,
-            }
-            _increment_usage()
-            _set_job(
-                job_id, "done", "Summary ready", 100,
-                doc_id, filename, result=result,
-            )
-        except VideoTooLongError as e:
-            logger.info(f"YouTube job {job_id} rejected (too long): {e}")
-            _set_job(job_id, "error", "Video too long", 0, doc_id, filename, error=str(e))
-        except YouTubeError as e:
-            logger.info(f"YouTube job {job_id} failed: {e}")
-            _set_job(job_id, "error", "Transcript failed", 0, doc_id, filename, error=str(e))
-        except ValueError as e:
-            _set_job(job_id, "error", "Invalid link", 0, doc_id, filename, error=str(e))
-        except RuntimeError as e:
-            # Groq API key missing (llm_client.complete raises RuntimeError).
-            logger.error(f"YouTube job {job_id} failed: {e}")
-            _set_job(
-                job_id, "error", "Summary failed", 0, doc_id, filename,
-                error=f"Summary service is not available: {e}",
-            )
-        except Exception as e:
-            logger.error(f"YouTube job {job_id} failed: {e}", exc_info=True)
-            _set_job(
-                job_id, "error", "Summary failed", 0, doc_id, filename,
-                error=f"YouTube summary failed: {e}",
-            )
+        # Chunk in memory (no embedding, no ChromaDB) and cache the
+        # transcript for the fast path and first-chat indexing.
+        chunks = await asyncio.to_thread(
+            build_text_chunks, video_id, title, segments
+        )
+        total_pages = max(
+            (c.get("page_number", 1) for c in chunks), default=0
+        )
+        save_transcript_cache(
+            doc_id, video_id, title, channel, thumbnail_url, duration,
+            segments, len(chunks), total_pages,
+        )
+        logger.info(
+            f"YouTube {video_id}: {len(chunks)} text chunks "
+            f"(source={source}, no indexing yet)"
+        )
+
+        _set_job(
+            job_id, "processing", "Summarizing video", 70, doc_id, filename
+        )
+        summary = await generate_summary_from_chunks(
+            chunks, doc_id, title, detail=detail
+        )
+
+        chapters = build_chapters(segments)
+        result = {
+            "video_id": video_id,
+            "url": url,
+            "title": title,
+            "channel": channel,
+            "thumbnail_url": thumbnail_url,
+            "duration_seconds": duration,
+            "doc_id": doc_id,
+            "summary": summary,
+            "chapters": chapters,
+        }
+        _increment_usage()
+        _set_job(
+            job_id, "done", "Summary ready", 100,
+            doc_id, filename, result=result,
+        )
+    except VideoTooLongError as e:
+        logger.info(f"YouTube job {job_id} rejected (too long): {e}")
+        _set_job(job_id, "error", "Video too long", 0, doc_id, filename, error=str(e))
+    except YouTubeError as e:
+        logger.info(f"YouTube job {job_id} failed: {e}")
+        _set_job(job_id, "error", "Transcript failed", 0, doc_id, filename, error=str(e))
+    except ValueError as e:
+        _set_job(job_id, "error", "Invalid link", 0, doc_id, filename, error=str(e))
+    except RuntimeError as e:
+        # Groq API key missing (llm_client.complete raises RuntimeError).
+        logger.error(f"YouTube job {job_id} failed: {e}")
+        _set_job(
+            job_id, "error", "Summary failed", 0, doc_id, filename,
+            error=f"Summary service is not available: {e}",
+        )
+    except Exception as e:
+        logger.error(f"YouTube job {job_id} failed: {e}", exc_info=True)
+        _set_job(
+            job_id, "error", "Summary failed", 0, doc_id, filename,
+            error=f"YouTube summary failed: {e}",
+        )

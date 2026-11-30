@@ -54,8 +54,39 @@ _memory_warned = False
 _UNSET: Any = object()
 
 # In-memory fallback (no DATABASE_URL): {sessions: {id: dict},
-# messages: {session_id: [dict]}, cv: {doc_id: dict}}.
-_memory: Dict[str, Any] = {"sessions": {}, "messages": {}, "cv": {}}
+# messages: {session_id: [dict]}, cv: {doc_id: dict},
+# runs: {run_id: dict}}.
+_memory: Dict[str, Any] = {"sessions": {}, "messages": {}, "cv": {}, "runs": {}}
+
+
+class AgentRun(Base):
+    """One saved run of any agent: research, YouTube summary, CV
+    analysis/match/rebuild, or an agent-chat answer.
+
+    A run is also the background-job record: it is created when the
+    job starts (status queued/processing, live stage + progress +
+    steps) and completed with the full result, so GET /api/jobs/{id}
+    (polling) and GET /api/runs/{id} (reopening history) read the
+    same row. Storing the result here — not just a pointer — is what
+    makes a past report reopenable without re-running the agent.
+    """
+
+    __tablename__ = "agent_runs"
+
+    id = Column(String, primary_key=True)
+    agent = Column(String, nullable=False, index=True)
+    title = Column(String, nullable=False, default="")
+    input_summary = Column(Text, nullable=True)
+    status = Column(String, nullable=False, default="processing")
+    # queued | processing | done | error
+    stage = Column(String, nullable=True, default="")
+    progress = Column(Integer, nullable=False, default=0)
+    steps_json = Column(Text, nullable=True)  # JSON list of step strings
+    result_json = Column(Text, nullable=True)  # full result (report/summary/answer)
+    result_summary = Column(Text, nullable=True)  # one-line human summary
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
 
 
 class ChatSession(Base):
@@ -448,6 +479,254 @@ def delete_cv_artifact(doc_id: str) -> bool:
         return False
     with _lock, factory() as db:
         row = db.get(CvArtifact, doc_id)
+        if row is None:
+            return False
+        db.delete(row)
+        db.commit()
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Agent runs — per-agent saved sessions + background-job records
+# (multi-agent parallel sessions: every research run, YouTube job,
+# CV analysis/match/rebuild and agent-chat answer gets one row)
+# ---------------------------------------------------------------------------
+
+_RUN_STEPS_MAX = 50
+_RUN_TITLE_MAX_CHARS = 80
+
+
+def _run_steps(row: Any) -> List[str]:
+    raw = _get(row, "steps_json")
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _run_dict(row: Any, with_result: bool = True) -> Dict[str, Any]:
+    data = {
+        "id": _get(row, "id"),
+        "agent": _get(row, "agent"),
+        "title": _get(row, "title"),
+        "input_summary": _get(row, "input_summary"),
+        "status": _get(row, "status"),
+        "stage": _get(row, "stage") or "",
+        "progress": _get(row, "progress") or 0,
+        "steps": _run_steps(row),
+        "result_summary": _get(row, "result_summary"),
+        "error": _get(row, "error"),
+        "created_at": _iso(_get(row, "created_at")),
+        "updated_at": _iso(_get(row, "updated_at")),
+    }
+    if with_result:
+        raw = _get(row, "result_json")
+        if raw:
+            try:
+                data["result"] = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                data["result"] = None
+        else:
+            data["result"] = None
+    return data
+
+
+def _run_title(text: str) -> str:
+    clean = " ".join((text or "").split())
+    if len(clean) <= _RUN_TITLE_MAX_CHARS:
+        return clean or "Untitled run"
+    cut = clean[: _RUN_TITLE_MAX_CHARS + 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.strip() or "Untitled run"
+
+
+def create_run(
+    agent: str,
+    title: str,
+    input_summary: Optional[str] = None,
+    run_id: Optional[str] = None,
+    status: str = "processing",
+    stage: str = "",
+    progress: int = 0,
+    result: Optional[Dict[str, Any]] = None,
+    result_summary: Optional[str] = None,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create a run record. ``run_id`` is given by callers that already
+    own an id (YouTube jobs: the run id IS the job id, so the same id
+    polls the job and reopens the run). Otherwise a fresh id is made."""
+    run_id = run_id or f"run_{uuid.uuid4().hex[:12]}"
+    now = _now()
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            _memory["runs"][run_id] = {
+                "id": run_id,
+                "agent": agent,
+                "title": _run_title(title),
+                "input_summary": input_summary,
+                "status": status,
+                "stage": stage,
+                "progress": progress,
+                "steps_json": json.dumps([]),
+                "result_json": (
+                    json.dumps(result, ensure_ascii=False)
+                    if result is not None
+                    else None
+                ),
+                "result_summary": result_summary,
+                "error": error,
+                "created_at": now,
+                "updated_at": now,
+            }
+            return _run_dict(_memory["runs"][run_id])
+    with _lock, factory() as db:
+        row = AgentRun(
+            id=run_id,
+            agent=agent,
+            title=_run_title(title),
+            input_summary=input_summary,
+            status=status,
+            stage=stage,
+            progress=progress,
+            steps_json=json.dumps([]),
+            result_json=(
+                json.dumps(result, ensure_ascii=False)
+                if result is not None
+                else None
+            ),
+            result_summary=result_summary,
+            error=error,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return _run_dict(row)
+
+
+def get_run(run_id: str) -> Optional[Dict[str, Any]]:
+    """One run with its full saved result, or None."""
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            row = _memory["runs"].get(run_id)
+            return _run_dict(row) if row is not None else None
+    with factory() as db:
+        row = db.get(AgentRun, run_id)
+        return _run_dict(row) if row is not None else None
+
+
+def list_runs(agent: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    """All runs, most recently updated first. ``agent`` filters
+    (research | youtube | cv | general_chat | ...). The list view
+    omits the full result JSON — reopen a run to get it."""
+    limit = max(1, min(int(limit), 100))
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            rows = sorted(
+                _memory["runs"].values(),
+                key=lambda r: r["updated_at"],
+                reverse=True,
+            )
+            if agent:
+                rows = [r for r in rows if r["agent"] == agent]
+            return [_run_dict(r, with_result=False) for r in rows[:limit]]
+    with factory() as db:
+        query = select(AgentRun).order_by(AgentRun.updated_at.desc())
+        if agent:
+            query = query.where(AgentRun.agent == agent)
+        rows = db.execute(query.limit(limit)).scalars().all()
+        return [_run_dict(r, with_result=False) for r in rows]
+
+
+def update_run(
+    run_id: str,
+    status: Optional[str] = None,
+    stage: Optional[str] = None,
+    progress: Optional[int] = None,
+    step: Optional[str] = None,
+    result: Any = _UNSET,
+    result_summary: Optional[str] = None,
+    error: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Update a run's live state. ``step`` appends one progress line
+    (capped at 50, oldest dropped). ``result``=_UNSET leaves the saved
+    result alone; anything else (including None) replaces it. Returns
+    the updated run, or None when the id does not exist."""
+    now = _now()
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            row = _memory["runs"].get(run_id)
+            if row is None:
+                return None
+            if status is not None:
+                row["status"] = status
+            if stage is not None:
+                row["stage"] = stage
+            if progress is not None:
+                row["progress"] = max(0, min(100, int(progress)))
+            if step:
+                steps = _run_steps(row)
+                steps.append(step)
+                row["steps_json"] = json.dumps(steps[-_RUN_STEPS_MAX:])
+            if result is not _UNSET:
+                row["result_json"] = (
+                    json.dumps(result, ensure_ascii=False)
+                    if result is not None
+                    else None
+                )
+            if result_summary is not None:
+                row["result_summary"] = result_summary
+            if error is not None:
+                row["error"] = error
+            row["updated_at"] = now
+            return _run_dict(row)
+    with _lock, factory() as db:
+        row = db.get(AgentRun, run_id)
+        if row is None:
+            return None
+        if status is not None:
+            row.status = status
+        if stage is not None:
+            row.stage = stage
+        if progress is not None:
+            row.progress = max(0, min(100, int(progress)))
+        if step:
+            steps = _run_steps(row)
+            steps.append(step)
+            row.steps_json = json.dumps(steps[-_RUN_STEPS_MAX:])
+        if result is not _UNSET:
+            row.result_json = (
+                json.dumps(result, ensure_ascii=False)
+                if result is not None
+                else None
+            )
+        if result_summary is not None:
+            row.result_summary = result_summary
+        if error is not None:
+            row.error = error
+        row.updated_at = now
+        db.commit()
+        db.refresh(row)
+        return _run_dict(row)
+
+
+def delete_run(run_id: str) -> bool:
+    """Delete a run record. True if it existed."""
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            return _memory["runs"].pop(run_id, None) is not None
+    with _lock, factory() as db:
+        row = db.get(AgentRun, run_id)
         if row is None:
             return False
         db.delete(row)

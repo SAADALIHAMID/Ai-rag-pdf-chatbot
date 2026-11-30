@@ -10,7 +10,7 @@ import {
   Sparkles,
   ListChecks,
 } from 'lucide-react';
-import { streamResearch } from '../services/api';
+import { streamResearch, startResearchJob, fetchJob } from '../services/api';
 
 /**
  * ResearchPanel — Phase 3 (Web Search Agent).
@@ -97,7 +97,17 @@ export default function ResearchPanel() {
       </div>
 
       {/* Submit */}
-      <div className="flex items-center justify-end">
+      <div className="flex items-center justify-between gap-2">
+        <label className="flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={background}
+            onChange={(e) => setBackground(e.target.checked)}
+            disabled={stage === 'working'}
+            className="w-3.5 h-3.5 accent-indigo-600"
+          />
+          Run in background
+        </label>
         <button
           type="button"
           onClick={handleSubmit}
