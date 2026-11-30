@@ -102,7 +102,7 @@ export default function MessageItem({ message, onOpenCitations }) {
                   </span>
                   <span className="font-medium text-slate-500">
                     {message.status === 'retrieving'
-                      ? 'Retrieving relevant chunks from your document…'
+                      ? message.statusText || 'Retrieving relevant chunks from your document…'
                       : message.status === 'agent'
                         ? 'Agent is working — routing, running the specialist, fact-checking…'
                         : 'Generating answer…'}

@@ -206,6 +206,89 @@ def _write_cache(doc_id: str, detail: str, payload: Dict[str, Any]) -> None:
     tmp_path.replace(path)
 
 
+async def _map_reduce_summary(
+    chunks: List[Dict[str, Any]], doc_id: str, filename: str, detail: str
+) -> Dict[str, Any]:
+    """Map-reduce chunk dicts into the structured summary payload.
+
+    Shared by generate_summary (chunks loaded from ChromaDB) and
+    generate_summary_from_chunks (caller-supplied chunks, e.g. a
+    YouTube transcript — no ChromaDB read). Does not touch the cache.
+    """
+    used_chunks = _sample_chunks(chunks)
+    groups = _group_texts(used_chunks)
+    logger.info(
+        f"Summarizing {doc_id} ({filename}): {len(chunks)} chunks, "
+        f"{len(used_chunks)} used, {len(groups)} map groups, detail={detail}"
+    )
+
+    # MAP: summarize each group (max 3 concurrent Groq calls).
+    # Budget 1024: gpt-oss spends ~500 tokens on reasoning before any
+    # content token, so 512 starves the call (empty reply, finish=length).
+    semaphore = asyncio.Semaphore(3)
+
+    async def map_one(group_text: str) -> str:
+        async with semaphore:
+            return await asyncio.to_thread(
+                llm_client.complete,
+                messages=[
+                    {"role": "system", "content": MAP_SYSTEM_PROMPT},
+                    {"role": "user", "content": MAP_USER_TEMPLATE.format(text=group_text)},
+                ],
+                max_tokens=1024,
+                temperature=0.1,
+            )
+
+    group_summaries = await asyncio.gather(*(map_one(g) for g in groups))
+    combined = "\n\n".join(
+        f"[Section {i + 1}]\n{s}" for i, s in enumerate(group_summaries)
+    )
+
+    # REDUCE: combine into the structured summary.
+    # Budget 2048: the reduce input is larger and its JSON output is
+    # longer, so it needs the same reasoning headroom as the map step.
+    system_prompt = (
+        REDUCE_SYSTEM_PROMPT_DETAILED
+        if detail == "detailed"
+        else REDUCE_SYSTEM_PROMPT_SHORT
+    )
+    reduce_raw = await asyncio.to_thread(
+        llm_client.complete,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": (
+                    "Combine these section summaries into the summary "
+                    f"for the document '{filename}':\n\n{combined}"
+                ),
+            },
+        ],
+        max_tokens=2048,
+        temperature=0.1,
+    )
+    parsed = _parse_summary_json(reduce_raw, detail)
+    if not parsed["tldr"]:
+        # Never cache an empty summary: surface a 502 so the caller can
+        # retry instead of serving a blank cached result.
+        raise RuntimeError("Summary generation returned an empty summary.")
+
+    return {
+        "doc_id": doc_id,
+        "filename": filename,
+        "detail": detail,
+        "tldr": parsed["tldr"],
+        "key_points": parsed["key_points"],
+        "numbers_dates": parsed["numbers_dates"],
+        "action_items": parsed["action_items"],
+        "chunk_count": len(chunks),
+        "chunks_used": len(used_chunks),
+        "model": settings.GROQ_MODEL,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "cached": False,
+    }
+
+
 async def generate_summary(
     doc_id: str,
     detail: str = "short",
@@ -235,77 +318,47 @@ async def generate_summary(
 
         chunks = _load_chunks(doc_id)
         filename = chunks[0].get("filename", "Unknown")
-        used_chunks = _sample_chunks(chunks)
-        groups = _group_texts(used_chunks)
-        logger.info(
-            f"Summarizing {doc_id} ({filename}): {len(chunks)} chunks, "
-            f"{len(used_chunks)} used, {len(groups)} map groups, detail={detail}"
+        payload = await _map_reduce_summary(chunks, doc_id, filename, detail)
+        _write_cache(doc_id, detail, payload)
+        return payload
+
+
+async def generate_summary_from_chunks(
+    chunks: List[Dict[str, Any]],
+    doc_id: str,
+    filename: str,
+    detail: str = "short",
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Summarize caller-supplied chunk dicts without touching ChromaDB.
+
+    Used by the YouTube job (lazy indexing): the transcript is chunked
+    in memory and summarized directly, so no ONNX model is loaded and
+    no vectors are written. Same cache files as generate_summary, so
+    GET/POST summary for the same doc_id + detail returns the cached
+    result afterwards. ``chunks`` must be chunk dicts with "text" (the
+    same shape chunk_pages_data produces).
+    """
+    detail = "detailed" if detail == "detailed" else "short"
+    if not chunks:
+        raise DocumentNotFoundError(
+            f"Document {doc_id} has no text chunks to summarize."
         )
 
-        # MAP: summarize each group (max 3 concurrent Groq calls).
-        # Budget 1024: gpt-oss spends ~500 tokens on reasoning before any
-        # content token, so 512 starves the call (empty reply, finish=length).
-        semaphore = asyncio.Semaphore(3)
+    if not force:
+        try:
+            return get_cached_summary(doc_id, detail)
+        except SummaryNotGeneratedError:
+            pass
 
-        async def map_one(group_text: str) -> str:
-            async with semaphore:
-                return await asyncio.to_thread(
-                    llm_client.complete,
-                    messages=[
-                        {"role": "system", "content": MAP_SYSTEM_PROMPT},
-                        {"role": "user", "content": MAP_USER_TEMPLATE.format(text=group_text)},
-                    ],
-                    max_tokens=1024,
-                    temperature=0.1,
-                )
+    async with _get_lock(doc_id):
+        # Re-check inside the lock: another request may have just finished.
+        if not force:
+            try:
+                return get_cached_summary(doc_id, detail)
+            except SummaryNotGeneratedError:
+                pass
 
-        group_summaries = await asyncio.gather(*(map_one(g) for g in groups))
-        combined = "\n\n".join(
-            f"[Section {i + 1}]\n{s}" for i, s in enumerate(group_summaries)
-        )
-
-        # REDUCE: combine into the structured summary.
-        # Budget 2048: the reduce input is larger and its JSON output is
-        # longer, so it needs the same reasoning headroom as the map step.
-        system_prompt = (
-            REDUCE_SYSTEM_PROMPT_DETAILED
-            if detail == "detailed"
-            else REDUCE_SYSTEM_PROMPT_SHORT
-        )
-        reduce_raw = await asyncio.to_thread(
-            llm_client.complete,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": (
-                        "Combine these section summaries into the summary "
-                        f"for the document '{filename}':\n\n{combined}"
-                    ),
-                },
-            ],
-            max_tokens=2048,
-            temperature=0.1,
-        )
-        parsed = _parse_summary_json(reduce_raw, detail)
-        if not parsed["tldr"]:
-            # Never cache an empty summary: surface a 502 so the caller can
-            # retry instead of serving a blank cached result.
-            raise RuntimeError("Summary generation returned an empty summary.")
-
-        payload: Dict[str, Any] = {
-            "doc_id": doc_id,
-            "filename": filename,
-            "detail": detail,
-            "tldr": parsed["tldr"],
-            "key_points": parsed["key_points"],
-            "numbers_dates": parsed["numbers_dates"],
-            "action_items": parsed["action_items"],
-            "chunk_count": len(chunks),
-            "chunks_used": len(used_chunks),
-            "model": settings.GROQ_MODEL,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-            "cached": False,
-        }
+        payload = await _map_reduce_summary(chunks, doc_id, filename, detail)
         _write_cache(doc_id, detail, payload)
         return payload

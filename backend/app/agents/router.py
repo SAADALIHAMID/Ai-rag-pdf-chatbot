@@ -38,12 +38,14 @@ from app.config import settings
 from app.hybrid_retriever import hybrid_retriever
 from app.llm import llm_client
 from app.reranker import reranker
-from app.summarizer import DocumentNotFoundError, generate_summary
+from app.summarizer import DocumentNotFoundError, generate_summary, generate_summary_from_chunks
+from app.transcript_cache import save_transcript_cache
 from app.vectorstore import vector_store
 from app.youtube import (
+    build_text_chunks,
+    ensure_indexed_for_chat,
     extract_video_id,
     fetch_transcript,
-    store_transcript_as_document,
 )
 
 logger = logging.getLogger(__name__)
@@ -185,6 +187,24 @@ def router_node(state: AgentState) -> Dict[str, Any]:
 def qa_node(state: AgentState) -> Dict[str, Any]:
     question = state.get("question", "")
     doc_id = (state.get("doc_ids") or [None])[0]
+    steps: List[Dict[str, str]] = []
+    # Lazy indexing (YouTube): a first question about a summarized
+    # video embeds its cached transcript now (one-time wait). The step
+    # below is what the user sees in the Agent mode timeline.
+    if doc_id:
+        try:
+            prep = ensure_indexed_for_chat(doc_id)
+        except Exception as e:
+            logger.error(f"Lazy chat indexing failed for {doc_id}: {e}", exc_info=True)
+            prep = {"indexed": False, "chunk_count": 0}
+        if prep.get("indexed"):
+            steps.append(
+                _step(
+                    "qa_agent",
+                    f"Prepared this video for chat (first time) — indexed "
+                    f"{prep['chunk_count']} transcript chunk(s).",
+                )
+            )
     try:
         candidates = hybrid_retriever.retrieve(query=question, doc_id=doc_id)
         chunks = reranker.rerank(
@@ -206,10 +226,13 @@ def qa_node(state: AgentState) -> Dict[str, Any]:
         else:
             messages = [{"role": "user", "content": prompt}]
         draft = llm_client.complete(messages, max_tokens=2048, temperature=0.1)
+    steps.append(
+        _step("qa_agent", f"Answered from {len(chunks)} verified document chunk(s).")
+    )
     return {
         "draft": draft,
         "chunks": chunks,
-        "steps": [_step("qa_agent", f"Answered from {len(chunks)} verified document chunk(s).")],
+        "steps": steps,
     }
 
 
@@ -263,11 +286,27 @@ def youtube_node(state: AgentState) -> Dict[str, Any]:
             "steps": [_step("youtube_agent", "The YouTube link was not valid.")],
         }
     transcript = fetch_transcript(url)
-    doc_id, _count, _cached = store_transcript_as_document(
+    # Lazy indexing: summarize from text chunks only — no Chroma write,
+    # no ONNX load — so a long video cannot OOM-kill the worker here
+    # either (same fix as the /api/youtube/summary job, PR #6). The
+    # transcript is cached so a later chat question can index it once.
+    doc_id = f"yt_{transcript.video_id}"
+    chunks = build_text_chunks(
         transcript.video_id, transcript.title, transcript.segments
     )
-    summary = generate_summary(doc_id, detail="short")
-    chunks = vector_store.get_all_chunks_for_doc(doc_id)
+    summary = asyncio.run(
+        generate_summary_from_chunks(chunks, doc_id, transcript.title, detail="short")
+    )
+    save_transcript_cache(
+        doc_id,
+        transcript.video_id,
+        transcript.title,
+        transcript.channel,
+        transcript.thumbnail_url,
+        transcript.duration_seconds,
+        transcript.segments,
+        len(chunks),
+    )
     draft = (
         f"Video: {transcript.title} ({transcript.channel})\n\n"
         + _summary_draft(summary)
