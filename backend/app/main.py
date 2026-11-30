@@ -669,6 +669,30 @@ async def download_rebuilt_cv(doc_id: str):
     )
 
 
+def _public_research_error(error: Exception) -> str:
+    """Map provider/internal errors to plain English for the UI.
+
+    The ResearchPanel shows the error text verbatim, so a raw Groq
+    dump (e.g. 'Error code: 400 ... failed_generation ...') must never
+    reach it. Anything that smells like a provider/tool-call failure
+    becomes one plain sentence.
+    """
+    text = str(error)
+    lowered = text.lower()
+    if any(
+        marker in lowered
+        for marker in (
+            "failed_generation",
+            "invalid_request_error",
+            "tool call",
+            "error code:",
+            "groq",
+        )
+    ):
+        return "The web search failed. Please try again."
+    return f"Research failed: {text}"
+
+
 @app.post("/api/research")
 async def research_topic(request: ResearchRequest):
     """Web research agent (Phase 3): research any topic on the live web.
@@ -693,7 +717,7 @@ async def research_topic(request: ResearchRequest):
             yield {"event": "error", "data": json.dumps({"error": str(e)})}
         except Exception as e:
             logger.error(f"Research failed for {query!r}: {e}", exc_info=True)
-            yield {"event": "error", "data": json.dumps({"error": f"Research failed: {e}"})}
+            yield {"event": "error", "data": json.dumps({"error": _public_research_error(e)})}
 
     return EventSourceResponse(sse_research_generator())
 

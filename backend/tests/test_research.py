@@ -251,7 +251,8 @@ def test_researcher_full_run(monkeypatch):
     assert "Austin" in report["overview"]
     assert report["reviews_good"] == ["Migas poblanas tacos are excellent."]
     assert report["pages_read"] == 1
-    assert report["searches"] == 1
+    # 2 searches: the deterministic first search + the LLM's web_search.
+    assert report["searches"] == 2
     # The invented source link must be dropped — only tool-returned URLs survive.
     assert all(
         s["link"] in ("https://veracruzallnatural.com/", "https://www.yelp.com/biz/veracruz-all-natural-austin")

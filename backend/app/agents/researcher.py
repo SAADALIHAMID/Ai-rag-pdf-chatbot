@@ -3,12 +3,19 @@ Researcher agent (Phase 3 — Agentic Roadmap). The first real agent.
 
 The user names any topic — a restaurant, a company, a product, a
 person — and the agent researches it on the live web itself:
-  1. Groq tool calling decides what to search and which pages to read
-     (no LangGraph here — the Groq client drives the loop directly, so
-     the dependency footprint stays light).
-  2. Tools: ``web_search`` (DuckDuckGo first, Tavily fallback) and
+  1. The FIRST search is deterministic: code calls ``web_search``
+     directly with the user's query, never through an LLM tool call —
+     a malformed tool-call JSON from the model can no longer kill the
+     run before any evidence exists (30 Nov 2026 bug: Groq 400
+     'Failed to parse tool call arguments as JSON').
+  2. Groq tool calling then decides follow-up searches and which
+     pages to read (no LangGraph here — the Groq client drives the
+     loop directly, so the dependency footprint stays light). If the
+     tool loop dies on a tool-call JSON error, the run still finishes
+     from the deterministic search evidence instead of crashing.
+  3. Tools: ``web_search`` (DuckDuckGo first, Tavily fallback) and
      ``fetch_page`` (trafilatura clean text).
-  3. A final synthesis call writes the structured report. Every source
+  4. A final synthesis call writes the structured report. Every source
      in the report must be a URL the tools actually returned — the
      agent is told to write "Not found" instead of inventing a fact.
 
@@ -30,7 +37,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from urllib.parse import urlparse
 
 from app.config import settings
-from app.llm import llm_client
+from app.llm import is_tool_call_json_error, llm_client
 from app.tools.web_search import fetch_page, search_web
 
 logger = logging.getLogger(__name__)
@@ -212,6 +219,35 @@ async def _run_tool(name: str, arguments: Dict[str, Any]) -> str:
     return f"Unknown tool: {name}"
 
 
+def _report_from_evidence(
+    query: str,
+    evidence: str,
+    seen_urls: List[str],
+    fetched_pages: List[Dict[str, str]],
+    pages_read: int,
+    searches_done: int,
+) -> Dict[str, Any]:
+    """Minimal report built straight from the evidence, used when the
+    synthesis LLM call fails — the user still gets real results and
+    real links instead of an error screen."""
+    overview = (evidence or "").strip()
+    if len(overview) > 1500:
+        overview = overview[:1500] + "…"
+    return {
+        "query": query,
+        "overview": overview or "No web results were found for this topic.",
+        "reviews_good": [],
+        "reviews_bad": [],
+        "menu_prices": "Not found",
+        "competitors": [],
+        "ai_opportunity": "Not found",
+        "sources": [{"title": _domain(u), "link": u} for u in seen_urls],
+        "pages": fetched_pages,
+        "pages_read": pages_read,
+        "searches": searches_done,
+    }
+
+
 async def run_research(
     query: str, context: Optional[str] = None
 ) -> AsyncGenerator[Dict[str, Any], None]:
@@ -242,14 +278,57 @@ async def run_research(
     # section by the frontend.
     fetched_pages: List[Dict[str, str]] = []
 
+    # Deterministic first search: the first search runs straight from
+    # code, never through an LLM tool call — a malformed tool-call JSON
+    # from the model can no longer kill the run before any evidence
+    # exists. The LLM loop below still does follow-up searches and
+    # page reads. The context (e.g. "give me 10 websites related to
+    # restaurants") is folded into the query so the first results are
+    # already on-topic.
+    first_query = query
+    if context and context.strip():
+        first_query = f"{query} {context.strip()}"[:300]
+    yield {"type": "step", "step": f"Searching the web for '{first_query}'…"}
+    first_results = await asyncio.to_thread(search_web, first_query)
+    if first_results:
+        searches_done += 1
+        lines = [
+            f"- {r['title']} | {r['link']} | {r['snippet']}"
+            for r in first_results
+        ]
+        evidence_parts.append("Search results:\n" + "\n".join(lines))
+        for r in first_results:
+            if r["link"] and r["link"] not in seen_urls:
+                seen_urls.append(r["link"])
+
+    # If the tool loop dies on a tool-call JSON error, the run falls
+    # back to the deterministic search evidence (see the except around
+    # complete_with_tools below) instead of crashing. Any other error
+    # (e.g. a missing GROQ_API_KEY) still propagates.
+    tool_loop_failed = False
     for _round in range(MAX_TOOL_ROUNDS):
-        reply = await asyncio.to_thread(
-            llm_client.complete_with_tools,
-            messages=messages,
-            tools=RESEARCH_TOOLS,
-            max_tokens=2048,
-            temperature=0.1,
-        )
+        try:
+            reply = await asyncio.to_thread(
+                llm_client.complete_with_tools,
+                messages=messages,
+                tools=RESEARCH_TOOLS,
+                max_tokens=2048,
+                temperature=0.1,
+            )
+        except Exception as e:
+            if is_tool_call_json_error(e):
+                # The model kept emitting invalid tool-call JSON even
+                # after the retry inside complete_with_tools — fall
+                # back to the deterministic search evidence instead of
+                # crashing the run.
+                tool_loop_failed = True
+                logger.warning(
+                    "Research tool loop aborted (%s); falling back to "
+                    "the direct search evidence.",
+                    e,
+                )
+                break
+            raise
         tool_calls = reply.get("tool_calls") or []
         if not tool_calls:
             break
@@ -316,6 +395,12 @@ async def run_research(
                 {"role": "tool", "tool_call_id": call["id"], "content": result}
             )
 
+    if tool_loop_failed and not evidence_parts:
+        # The tool loop died and even the direct search found nothing —
+        # there is nothing to report from. Plain English, never a raw
+        # Groq dump.
+        raise RuntimeError("The web search failed. Please try again.")
+
     yield {"type": "step", "step": "Writing report…"}
     evidence = "\n\n".join(evidence_parts)
     if len(evidence) > EVIDENCE_MAX_CHARS:
@@ -338,21 +423,34 @@ async def run_research(
         yield {"type": "done"}
         return
 
-    raw = await asyncio.to_thread(
-        llm_client.complete,
-        messages=[
-            {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Write the research report for: {query}\n\n"
-                    f"--- WEB EVIDENCE ---\n{evidence}\n--- END ---"
-                ),
-            },
-        ],
-        max_tokens=2048,
-        temperature=0.1,
-    )
+    try:
+        raw = await asyncio.to_thread(
+            llm_client.complete,
+            messages=[
+                {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Write the research report for: {query}\n\n"
+                        f"--- WEB EVIDENCE ---\n{evidence}\n--- END ---"
+                    ),
+                },
+            ],
+            max_tokens=2048,
+            temperature=0.1,
+        )
+    except Exception as e:
+        logger.warning(
+            "Report synthesis failed (%s); building the report from the "
+            "raw evidence instead.",
+            e,
+        )
+        report = _report_from_evidence(
+            query, evidence, seen_urls, fetched_pages, pages_read, searches_done
+        )
+        yield {"type": "report", "report": report}
+        yield {"type": "done"}
+        return
     parsed = _parse_report_json(raw)
     # Only keep sources the tools actually returned — a model-invented
     # link is dropped, never shown to the user.
