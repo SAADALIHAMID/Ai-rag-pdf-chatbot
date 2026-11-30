@@ -340,18 +340,20 @@ function listenToProgress(taskId, onProgressUpdate) {
 /**
  * Stream query tokens and sources from Gateway via SSE
  */
-export async function streamQuery(query, docId, arg3, arg4, arg5, arg6) {
-  let onToken, onSources, onDone, onError;
+export async function streamQuery(query, docId, arg3, arg4, arg5, arg6, arg7) {
+  let onToken, onSources, onDone, onError, onStatus;
   if (typeof arg3 === "function") {
     onToken = arg3;
     onSources = arg4;
     onDone = arg5;
     onError = arg6;
+    onStatus = arg7;
   } else if (arg3 && typeof arg3 === "object") {
     onToken = arg3.onToken;
     onSources = arg3.onSources;
     onDone = arg3.onDone;
     onError = arg3.onError;
+    onStatus = arg3.onStatus;
   }
 
   try {
@@ -406,6 +408,10 @@ export async function streamQuery(query, docId, arg3, arg4, arg5, arg6) {
 
             if (currentEvent === "sources" && onSources) {
               onSources(data.sources, data.retrieval_time);
+            } else if (currentEvent === "status" && onStatus) {
+              // Lazy indexing: first chat on a summarized video — the
+              // server is embedding the transcript (one-time wait).
+              onStatus(data.message || "Preparing this video for chat…");
             } else if (currentEvent === "token" && onToken) {
               onToken(data.token);
             } else if (currentEvent === "done") {

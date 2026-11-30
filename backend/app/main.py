@@ -23,9 +23,18 @@ from app.youtube import (
     youtube_busy,
     extract_video_id,
     get_usage as get_youtube_usage,
+    build_text_chunks,
+    ensure_indexed_for_chat,
+    youtube_needs_indexing,
+)
+from app.transcript_cache import (
+    delete_transcript_cache,
+    list_cached_transcript_doc_ids,
+    load_transcript_cache,
 )
 from app.summarizer import (
     generate_summary,
+    generate_summary_from_chunks,
     get_cached_summary,
     delete_cached_summaries,
     DocumentNotFoundError,
@@ -266,7 +275,11 @@ async def query_document(request: QueryRequest):
     GREETING_PHRASES = {"kaise ho", "kya haal", "good morning", "good evening", "who are you"}
     _first_words = re.findall(r"[a-z]+", clean_q)
     is_greeting = (bool(_first_words) and _first_words[0] in GREETING_WORDS) or clean_q in GREETING_PHRASES
-    has_docs = bool(vector_store.get_all_documents())
+    # A summarized video counts as a document even before its first chat
+    # (lazy indexing: it has a transcript cache but no Chroma chunks yet).
+    has_docs = bool(vector_store.get_all_documents()) or bool(
+        list_cached_transcript_doc_ids()
+    )
 
     if is_greeting or not has_docs:
         greeting_text = (
@@ -284,34 +297,64 @@ async def query_document(request: QueryRequest):
 
     start_time = time.time()
 
-    try:
-        # Step 6: Hybrid Search Retrieval (Top 20 candidates)
-        candidates = hybrid_retriever.retrieve(query=query_text, doc_id=request.doc_id)
-
-        # Step 7: Hybrid Relevance Reranking (Top 3 chunks)
-        top_3_chunks = reranker.rerank(query=query_text, candidates=candidates, top_k=settings.TOP_K_RERANK)
-    except Exception as e:
-        logger.error(f"Error during retrieval/reranking: {e}", exc_info=True)
-        top_3_chunks = []
-
-    retrieval_latency = time.time() - start_time
-    logger.info(f"Retrieval + Rerank took {retrieval_latency:.3f}s. Top chunks: {len(top_3_chunks)}")
-
-    # Format sources for client citation drawer
-    formatted_sources = [
-        {
-            "chunk_id": c.get("chunk_id"),
-            "doc_id": c.get("doc_id"),
-            "filename": c.get("filename"),
-            "page_number": c.get("page_number", 1),
-            "text": c.get("text"),
-            "score": round(c.get("rerank_score", c.get("score", 0.0)), 4),
-            "source_type": c.get("source", "hybrid")
-        }
-        for c in top_3_chunks
-    ]
+    # Lazy indexing (YouTube): a first chat question on a summarized
+    # video needs its transcript embedded first (one-time wait). The
+    # check is cheap; the actual indexing runs inside the generator so
+    # the "status" event below reaches the client before the wait.
+    needs_prep = bool(request.doc_id) and youtube_needs_indexing(request.doc_id)
 
     async def sse_chat_generator():
+        if needs_prep:
+            yield {
+                "event": "status",
+                "data": json.dumps({
+                    "message": (
+                        "Preparing this video for chat (first time) — "
+                        "indexing the transcript. It only takes a moment."
+                    )
+                }),
+            }
+            prep = await asyncio.to_thread(
+                ensure_indexed_for_chat, request.doc_id
+            )
+            logger.info(
+                f"Lazy chat indexing for {request.doc_id}: {prep}"
+            )
+
+        try:
+            # Step 6: Hybrid Search Retrieval (Top 20 candidates)
+            candidates = await asyncio.to_thread(
+                hybrid_retriever.retrieve, query=query_text, doc_id=request.doc_id
+            )
+
+            # Step 7: Hybrid Relevance Reranking (Top 3 chunks)
+            top_3_chunks = await asyncio.to_thread(
+                reranker.rerank,
+                query=query_text,
+                candidates=candidates,
+                top_k=settings.TOP_K_RERANK,
+            )
+        except Exception as e:
+            logger.error(f"Error during retrieval/reranking: {e}", exc_info=True)
+            top_3_chunks = []
+
+        retrieval_latency = time.time() - start_time
+        logger.info(f"Retrieval + Rerank took {retrieval_latency:.3f}s. Top chunks: {len(top_3_chunks)}")
+
+        # Format sources for client citation drawer
+        formatted_sources = [
+            {
+                "chunk_id": c.get("chunk_id"),
+                "doc_id": c.get("doc_id"),
+                "filename": c.get("filename"),
+                "page_number": c.get("page_number", 1),
+                "text": c.get("text"),
+                "score": round(c.get("rerank_score", c.get("score", 0.0)), 4),
+                "source_type": c.get("source", "hybrid")
+            }
+            for c in top_3_chunks
+        ]
+
         # First event: deliver verified source citations
         yield {
             "event": "sources",
@@ -346,8 +389,28 @@ async def query_document(request: QueryRequest):
 
 @app.get("/api/documents")
 async def list_documents():
-    """List all ingested documents and stats."""
+    """List all ingested documents and stats.
+
+    Also lists summarized YouTube videos that are not indexed yet
+    (lazy indexing): they have a transcript cache but no Chroma chunks,
+    and are marked indexed=False so the UI can tell them apart.
+    """
     docs = vector_store.get_all_documents()
+    seen = {d.get("doc_id") for d in docs}
+    for doc_id in list_cached_transcript_doc_ids():
+        if doc_id in seen:
+            continue
+        cached = load_transcript_cache(doc_id)
+        if cached is None:
+            continue
+        docs.append({
+            "doc_id": doc_id,
+            "filename": cached.get("title") or doc_id,
+            "file_hash": "",
+            "total_pages": cached.get("total_pages", 1),
+            "chunk_count": cached.get("chunk_count", 0),
+            "indexed": False,
+        })
     return {"documents": docs, "total": len(docs)}
 
 @app.post("/api/documents/{doc_id}/summary", response_model=SummaryResponse)
@@ -365,7 +428,25 @@ async def create_document_summary(doc_id: str, request: SummaryRequest = Summary
     try:
         result = await generate_summary(doc_id, detail=request.detail, force=request.force)
     except DocumentNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        # Lazy indexing: a summarized video has no Chroma chunks yet —
+        # summarize from its cached transcript instead of 404ing.
+        cached = load_transcript_cache(doc_id) if doc_id.startswith("yt_") else None
+        if cached is None:
+            raise HTTPException(status_code=404, detail=str(e))
+        try:
+            chunks = await asyncio.to_thread(
+                build_text_chunks,
+                cached["video_id"],
+                cached.get("title") or doc_id,
+                cached["segments"],
+            )
+            result = await generate_summary_from_chunks(
+                chunks, doc_id, cached.get("title") or doc_id,
+                detail=request.detail, force=request.force,
+            )
+        except Exception as e2:
+            logger.error(f"Summary generation failed for {doc_id}: {e2}", exc_info=True)
+            raise HTTPException(status_code=502, detail=f"Summary generation failed: {e2}")
     except RuntimeError as e:
         # GROQ_API_KEY missing (llm_client.complete raises RuntimeError)
         raise HTTPException(status_code=503, detail=str(e))
@@ -507,6 +588,7 @@ async def delete_document(doc_id: str):
         vector_store.collection.delete(where={"doc_id": doc_id})
         hybrid_retriever.update_bm25_index()
         delete_cached_summaries(doc_id)
+        delete_transcript_cache(doc_id)
         return {"status": "success", "message": f"Document {doc_id} deleted."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

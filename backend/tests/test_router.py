@@ -169,17 +169,21 @@ def test_youtube_path(monkeypatch):
         video_id="dQw4w9WgXcQ",
         title="Rick Astley - Never Gonna Give You Up",
         channel="Rick Astley",
+        thumbnail_url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        duration_seconds=212.0,
         segments=[{"text": "Never gonna give you up", "start": 0.0, "duration": 3.0}],
         source="transcript_api",
     )
     monkeypatch.setattr(router_mod, "fetch_transcript", lambda url: fake_transcript)
+    saved = {}
     monkeypatch.setattr(
-        router_mod, "store_transcript_as_document", lambda *a: ("yt_dQw4w9WgXcQ", 3, False)
+        router_mod, "save_transcript_cache", lambda *a, **k: saved.__setitem__("called", True)
     )
-    monkeypatch.setattr(
-        router_mod,
-        "generate_summary",
-        lambda doc_id, detail="short", force=False: {
+
+    async def _fake_summary_from_chunks(
+        chunks, doc_id, filename, detail="short", force=False
+    ):
+        return {
             "doc_id": doc_id,
             "filename": fake_transcript.title,
             "detail": detail,
@@ -187,13 +191,17 @@ def test_youtube_path(monkeypatch):
             "key_points": ["A famous song"],
             "numbers_dates": [],
             "action_items": [],
-        },
+        }
+
+    monkeypatch.setattr(
+        router_mod, "generate_summary_from_chunks", _fake_summary_from_chunks
     )
     result = router_mod.run_agent(
         "Summarize https://www.youtube.com/watch?v=dQw4w9WgXcQ"
     )
     assert result["intent"] == "youtube"
     assert "Rick Astley" in result["answer"]
+    assert saved.get("called"), "Agent YouTube path must cache the transcript for later chat"
 
 
 def test_research_path(monkeypatch):

@@ -1,10 +1,17 @@
 """
 YouTube summarizer (Phase 2 — Agentic Roadmap), v1: transcript-only.
 
-A video is never "watched" — its captions are fetched as text, stored as a
-document in ChromaDB (doc_id ``yt_<video_id>``) and summarized with the
-Phase 1 map-reduce summarizer, so chat over the video works too (citations
-carry a transcript timestamp in ``start_seconds`` instead of a page number).
+A video is never "watched" — its captions are fetched as text and
+summarized with the Phase 1 map-reduce summarizer over in-memory
+text chunks (lazy indexing): the summary path never touches ChromaDB
+and never loads the ONNX embedding model, so a long video cannot
+OOM-kill the 512 MB Render worker the way the old index-first flow
+did (29 Nov 2026: 501 MB peak, backend crash). The transcript is
+cached as JSON next to the summary cache; on the FIRST chat question
+about a video, the cached transcript is indexed once
+(``ensure_indexed_for_chat``) and chat then works normally, with
+citations carrying a transcript timestamp in ``start_seconds``
+instead of a page number.
 
 Transcript sources, tried in this order:
   1. ``youtube-transcript-api`` (free, no key) — the same captions the
@@ -20,8 +27,8 @@ Transcript sources, tried in this order:
   4. Supadata hosted API (``SUPADATA_API_KEY``) — a hosted transcript
      service that handles IP rotation itself, with an AI fallback for
      videos that have no captions. Optional: the app works without a key.
-No Playwright and no yt-dlp/whisper in v1 — Chromium never runs on this
-server, so the 512 MB Render RAM limit is not a problem here.
+No Playwright and no Whisper — Chromium never runs on this server,
+so the 512 MB Render RAM limit is not a problem here.
 
 Limits (user-approved):
   - 100 completed summaries per calendar month (``youtube_usage.json``).
@@ -63,7 +70,16 @@ from youtube_transcript_api._errors import (
 from app.celery_app import update_task_progress
 from app.chunker import chunk_pages_data
 from app.config import settings
-from app.summarizer import generate_summary, get_cached_summary, SummaryNotGeneratedError
+from app.summarizer import (
+    generate_summary_from_chunks,
+    get_cached_summary,
+    SummaryNotGeneratedError,
+)
+from app.transcript_cache import (
+    delete_transcript_cache,
+    load_transcript_cache,
+    save_transcript_cache,
+)
 from app.vectorstore import vector_store
 from app.hybrid_retriever import hybrid_retriever
 
@@ -934,18 +950,16 @@ def _assign_chunk_starts(chunks: List[Dict[str, Any]], blocks) -> None:
             chunk["start_seconds"] = 0.0
 
 
-def store_transcript_as_document(
+def build_text_chunks(
     video_id: str, title: str, segments: List[Dict[str, Any]]
-):
-    """Index a transcript in ChromaDB as doc ``yt_<video_id>``.
+) -> List[Dict[str, Any]]:
+    """Chunk a transcript into text chunk dicts (no embedding, no Chroma).
 
-    Returns (doc_id, chunk_count, already_indexed). Reuses the document
-    chunker; each chunk keeps its transcript timestamp in start_seconds.
+    Same chunking as indexing uses, so the summary and the later chat
+    index see identical chunks. Each chunk keeps its transcript
+    timestamp in start_seconds.
     """
     doc_id = f"yt_{video_id}"
-    existing = vector_store.get_all_chunks_for_doc(doc_id)
-    if existing:
-        return doc_id, len(existing), True
     blocks = _group_segments(segments)
     pages_data = [
         {"page": i + 1, "text": " ".join(s["text"] for s in segs)}
@@ -953,34 +967,65 @@ def store_transcript_as_document(
     ]
     chunks = chunk_pages_data(pages_data, doc_id, title)
     _assign_chunk_starts(chunks, blocks)
-    vector_store.add_chunks(chunks, file_hash=doc_id, total_pages=len(blocks))
+    return chunks
+
+
+def store_transcript_as_document(
+    video_id: str, title: str, segments: List[Dict[str, Any]]
+):
+    """Index a transcript in ChromaDB as doc ``yt_<video_id>``.
+
+    Returns (doc_id, chunk_count, already_indexed). Only called on the
+    first chat question about a video (lazy indexing) — never on the
+    summary path.
+    """
+    doc_id = f"yt_{video_id}"
+    existing = vector_store.get_all_chunks_for_doc(doc_id)
+    if existing:
+        return doc_id, len(existing), True
+    chunks = build_text_chunks(video_id, title, segments)
+    total_pages = max((c.get("page_number", 1) for c in chunks), default=0)
+    vector_store.add_chunks(chunks, file_hash=doc_id, total_pages=total_pages)
     hybrid_retriever.update_bm25_index(doc_id)
     return doc_id, len(chunks), False
 
 
-def _chapters_from_chunks(chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Rebuild the chapter list from stored chunks (cache-hit fast path)."""
-    by_page: Dict[int, List[Dict[str, Any]]] = {}
-    for chunk in chunks:
-        by_page.setdefault(int(chunk.get("page_number", 1)), []).append(chunk)
-    chapters = []
-    for page in sorted(by_page):
-        page_chunks = sorted(
-            by_page[page], key=lambda c: c.get("chunk_id", "")
-        )
-        first_text = page_chunks[0].get("text", "") if page_chunks else ""
-        starts = [
-            float(c["start_seconds"])
-            for c in page_chunks
-            if c.get("start_seconds") is not None
-        ]
-        chapters.append(
-            {
-                "start_seconds": min(starts) if starts else 0.0,
-                "title": _chapter_title(first_text),
-            }
-        )
-    return chapters[:CHAPTER_MAX_COUNT]
+def youtube_needs_indexing(doc_id: str) -> bool:
+    """Cheap check: would a first chat question on this video need to
+    index the transcript first? True only for a yt_ doc with no Chroma
+    chunks yet and a cached transcript to index from."""
+    if not doc_id.startswith("yt_"):
+        return False
+    if vector_store.get_all_chunks_for_doc(doc_id):
+        return False
+    return load_transcript_cache(doc_id) is not None
+
+
+def ensure_indexed_for_chat(doc_id: str) -> Dict[str, Any]:
+    """Index a summarized YouTube video for chat, on first use only.
+
+    Returns {"indexed": bool, "chunk_count": int} — "indexed" is True
+    only when this call actually embedded the transcript. No-op for
+    non-yt docs, already-indexed docs, and videos with no transcript
+    cache (e.g. cache wiped by a redeploy): the caller then answers
+    from whatever retrieval finds, exactly as it does for any missing
+    document. Never re-fetches YouTube and never burns Supadata credits.
+    """
+    if not doc_id.startswith("yt_"):
+        return {"indexed": False, "chunk_count": 0}
+    existing = vector_store.get_all_chunks_for_doc(doc_id)
+    if existing:
+        return {"indexed": False, "chunk_count": len(existing)}
+    cached = load_transcript_cache(doc_id)
+    if cached is None:
+        return {"indexed": False, "chunk_count": 0}
+    video_id = doc_id[len("yt_"):]
+    _doc_id, count, _already = store_transcript_as_document(
+        video_id, cached.get("title") or f"YouTube video {video_id}",
+        cached["segments"],
+    )
+    logger.info(f"YouTube {video_id}: lazy-indexed {count} chunks for chat")
+    return {"indexed": True, "chunk_count": count}
 
 
 # ---------------------------------------------------------------------------
@@ -1101,11 +1146,17 @@ def _set_job(
 
 
 async def run_youtube_job(job_id: str, url: str, detail: str) -> None:
-    """Fetch → length check → index → summarize → count quota.
+    """Fetch → length check → summarize from text chunks → count quota.
+
+    Lazy indexing: the transcript is chunked in memory and summarized
+    directly — no ChromaDB write, no ONNX model load — so a long video
+    cannot OOM-kill the 512 MB worker. The transcript is cached as JSON
+    next to the summary cache; chat indexes it on first use
+    (``ensure_indexed_for_chat``).
 
     Runs as a FastAPI background task; holds the single-job lock for the
-    whole run. Blocking work (network, ONNX embedding) runs in a thread
-    so the event loop stays free.
+    whole run. Blocking work (network) runs in a thread so the event
+    loop stays free.
     """
     lock = _get_youtube_lock()
     async with lock:
@@ -1117,27 +1168,26 @@ async def run_youtube_job(job_id: str, url: str, detail: str) -> None:
             _set_job(job_id, "processing", "Checking video", 5, doc_id, filename)
 
             # Fast path: already summarized — return the cached result
-            # without re-fetching and without counting quota.
-            existing_chunks = await asyncio.to_thread(
-                vector_store.get_all_chunks_for_doc, doc_id
-            )
-            if existing_chunks:
+            # without re-fetching and without counting quota. Chapters
+            # rebuild from the cached transcript segments.
+            cached = load_transcript_cache(doc_id)
+            if cached is not None:
                 try:
-                    cached = get_cached_summary(doc_id, detail)
+                    summary = get_cached_summary(doc_id, detail)
                 except SummaryNotGeneratedError:
-                    cached = None
-                if cached is not None:
+                    summary = None
+                if summary is not None:
                     meta = await asyncio.to_thread(_fetch_oembed, url)
                     result = {
                         "video_id": video_id,
                         "url": url,
-                        "title": cached.get("filename", f"YouTube video {video_id}"),
+                        "title": summary.get("filename", f"YouTube video {video_id}"),
                         "channel": meta.get("channel", ""),
                         "thumbnail_url": meta.get("thumbnail_url", ""),
-                        "duration_seconds": None,
+                        "duration_seconds": cached.get("duration_seconds"),
                         "doc_id": doc_id,
-                        "summary": cached,
-                        "chapters": _chapters_from_chunks(existing_chunks),
+                        "summary": summary,
+                        "chapters": build_chapters(cached["segments"]),
                     }
                     _set_job(
                         job_id, "done", "Summary loaded from cache", 100,
@@ -1145,18 +1195,34 @@ async def run_youtube_job(job_id: str, url: str, detail: str) -> None:
                     )
                     return
 
-            _set_job(
-                job_id, "processing", "Fetching transcript", 15, doc_id, filename
-            )
-            transcript = await asyncio.to_thread(fetch_transcript, url)
-            filename = transcript.title
+            # Segments: reuse the cached transcript when present (a
+            # re-run for another detail level), otherwise fetch.
+            if cached is not None:
+                segments = cached["segments"]
+                title = cached.get("title") or f"YouTube video {video_id}"
+                channel = cached.get("channel", "")
+                thumbnail_url = cached.get("thumbnail_url", "")
+                duration = cached.get("duration_seconds")
+                source = "transcript_cache"
+                filename = title
+            else:
+                _set_job(
+                    job_id, "processing", "Fetching transcript", 15, doc_id, filename
+                )
+                transcript = await asyncio.to_thread(fetch_transcript, url)
+                segments = transcript.segments
+                title = transcript.title
+                channel = transcript.channel
+                thumbnail_url = transcript.thumbnail_url
+                duration = transcript.duration_seconds
+                source = transcript.source
+                filename = title
 
-            # Length cap — checked before any indexing or LLM work, so a
-            # too-long video burns no summary credits.
+            # Length cap — checked before any LLM work, so a too-long
+            # video burns no summary credits.
             # NOTE: for Supadata AI mode the transcript itself may already
             # have cost credits before the length is known; the cap still
             # stops all further work.
-            duration = transcript.duration_seconds
             if duration is not None and duration > settings.YOUTUBE_MAX_MINUTES * 60:
                 raise VideoTooLongError(
                     f"This video is {int(duration // 60)} minutes long. "
@@ -1164,32 +1230,37 @@ async def run_youtube_job(job_id: str, url: str, detail: str) -> None:
                     "not supported yet."
                 )
 
-            _set_job(
-                job_id, "processing", "Indexing transcript", 45, doc_id, filename
+            # Chunk in memory (no embedding, no ChromaDB) and cache the
+            # transcript for the fast path and first-chat indexing.
+            chunks = await asyncio.to_thread(
+                build_text_chunks, video_id, title, segments
             )
-            _doc_id, chunk_count, _cached = await asyncio.to_thread(
-                store_transcript_as_document,
-                transcript.video_id,
-                transcript.title,
-                transcript.segments,
+            total_pages = max(
+                (c.get("page_number", 1) for c in chunks), default=0
+            )
+            save_transcript_cache(
+                doc_id, video_id, title, channel, thumbnail_url, duration,
+                segments, len(chunks), total_pages,
             )
             logger.info(
-                f"YouTube {transcript.video_id}: indexed {chunk_count} chunks "
-                f"(source={transcript.source})"
+                f"YouTube {video_id}: {len(chunks)} text chunks "
+                f"(source={source}, no indexing yet)"
             )
 
             _set_job(
                 job_id, "processing", "Summarizing video", 70, doc_id, filename
             )
-            summary = await generate_summary(doc_id, detail=detail)
+            summary = await generate_summary_from_chunks(
+                chunks, doc_id, title, detail=detail
+            )
 
-            chapters = build_chapters(transcript.segments)
+            chapters = build_chapters(segments)
             result = {
-                "video_id": transcript.video_id,
+                "video_id": video_id,
                 "url": url,
-                "title": transcript.title,
-                "channel": transcript.channel,
-                "thumbnail_url": transcript.thumbnail_url,
+                "title": title,
+                "channel": channel,
+                "thumbnail_url": thumbnail_url,
                 "duration_seconds": duration,
                 "doc_id": doc_id,
                 "summary": summary,

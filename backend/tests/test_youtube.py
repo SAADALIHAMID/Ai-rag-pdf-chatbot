@@ -1,8 +1,10 @@
 """Tests for the Phase 2 YouTube summarizer (transcript-only, v1).
 
 No real network: the transcript library and Supadata are mocked, the LLM
-is monkeypatched (same pattern as test_summarizer.py). The ChromaDB
-embedding step is real (ONNX), like the existing e2e upload test.
+is monkeypatched (same pattern as test_summarizer.py). Since lazy
+indexing, the summary job never touches ChromaDB/ONNX; the embedding
+step only runs on the first chat about a video (mocked in
+test_lazy_indexing.py).
 Run:  .venv/bin/python -m pytest tests/ -v
 """
 import asyncio
@@ -316,20 +318,24 @@ def test_duration_cap_rejects_long_video(monkeypatch):
     long_segments = make_segments(n=675, step=4.0)  # 45 minutes
     result = make_result(VIDEO_ID, VIDEO_URL, long_segments, 2700.0)
     monkeypatch.setattr("app.youtube.fetch_transcript", lambda url: result)
+    used_before = youtube.get_usage()["used"]
     youtube.init_youtube_job("job_long")
     asyncio.run(youtube.run_youtube_job("job_long", VIDEO_URL, "short"))
     job = youtube.get_youtube_job("job_long")
     assert job["status"] == "error"
     assert "30 minutes" in job["error"]
     assert "45 minutes" in job["error"]
-    # Nothing indexed, no quota counted, no LLM call.
+    # Nothing indexed, no transcript cached, no quota counted, no LLM call.
     assert vector_store.get_all_chunks_for_doc(f"yt_{VIDEO_ID}") == []
-    assert youtube.get_usage()["used"] == 0
+    assert youtube.load_transcript_cache(f"yt_{VIDEO_ID}") is None
+    assert youtube.get_usage()["used"] == used_before
     assert calls == []
 
 
 # ---------------------------------------------------------------------------
-# End-to-end job with mocked fetch + mocked LLM (real Chroma embedding)
+# End-to-end job with mocked fetch + mocked LLM (lazy indexing: the job
+# writes no Chroma chunks and loads no ONNX model — the transcript is
+# cached as JSON and indexed only on first chat)
 # ---------------------------------------------------------------------------
 
 
@@ -358,18 +364,24 @@ def test_e2e_job_with_mocked_fetch_and_llm(monkeypatch):
     assert res["chapters"], "expected at least one chapter"
     assert res["chapters"][0]["start_seconds"] == 0.0
     assert youtube.get_usage()["used"] >= 1
-    # Chunks stored with transcript timestamps.
-    chunks = vector_store.get_all_chunks_for_doc(res["doc_id"])
-    assert chunks
-    assert chunks[0].get("start_seconds") is not None
+    # Lazy indexing: the summary job writes NO Chroma chunks and loads
+    # no ONNX model — the transcript is cached as JSON instead.
+    assert vector_store.get_all_chunks_for_doc(res["doc_id"]) == []
+    cached = youtube.load_transcript_cache(res["doc_id"])
+    assert cached is not None
+    assert len(cached["segments"]) == 45
+    assert cached["segments"][0]["start"] == 0.0
+    assert cached["chunk_count"] == res["summary"]["chunk_count"]
+    assert res["summary"]["chunk_count"] > 0
     # Summary is cached: plain GET returns it.
     resp = client.get(f"/api/documents/{res['doc_id']}/summary")
     assert resp.status_code == 200
     assert resp.json()["cached"] is True
-    # DELETE flows through: chunks + cached summary are gone.
+    # DELETE flows through: transcript cache + cached summary are gone.
     resp = client.delete(f"/api/documents/{res['doc_id']}")
     assert resp.status_code == 200
     assert vector_store.get_all_chunks_for_doc(res["doc_id"]) == []
+    assert youtube.load_transcript_cache(res["doc_id"]) is None
     assert client.get(f"/api/documents/{res['doc_id']}/summary").status_code == 404
 
 

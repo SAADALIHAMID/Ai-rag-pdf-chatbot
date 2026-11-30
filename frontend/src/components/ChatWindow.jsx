@@ -238,6 +238,19 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
           if (isAutoVoiceEnabled && accumulatedAnswer) {
             voiceEngine.speakText(accumulatedAnswer);
           }
+        },
+        undefined,
+        // Lazy indexing status: first chat on a summarized video — the
+        // server is embedding the transcript (one-time wait). Shown in
+        // place of the generic "Retrieving…" line (see MessageItem).
+        (message) => {
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === assistantMessageId
+                ? { ...msg, statusText: message }
+                : msg
+            )
+          );
         }
       );
     } catch (err) {
