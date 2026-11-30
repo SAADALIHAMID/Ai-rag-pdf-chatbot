@@ -50,7 +50,8 @@ FAKE_REPORT_JSON = json.dumps(
 
 
 def test_search_web_duckduckgo_first(monkeypatch):
-    """DuckDuckGo results are returned normalized; Tavily not touched."""
+    """With no Tavily key, DuckDuckGo results are returned normalized;
+    Tavily not touched."""
     import duckduckgo_search
 
     calls = {}
@@ -70,17 +71,19 @@ def test_search_web_duckduckgo_first(monkeypatch):
             ]
 
     monkeypatch.setattr(duckduckgo_search, "DDGS", FakeDDGS)
+    monkeypatch.setattr("app.tools.web_search.settings.TAVILY_API_KEY", "")
     results = ws.search_web("veracruz austin")
     assert calls["q"] == "veracruz austin"
     assert len(results) == 2
     assert results[0] == {"title": "A", "link": "https://a.example/", "snippet": "snip A"}
 
 
-def test_search_web_falls_back_to_tavily(monkeypatch):
-    """When DuckDuckGo raises and a Tavily key is set, Tavily is used."""
+def test_search_web_tavily_first_when_key_set(monkeypatch):
+    """With a Tavily key set, Tavily is tried first and DuckDuckGo is
+    never called when Tavily returns results."""
     import duckduckgo_search
 
-    class FailingDDGS:
+    class MustNotBeCalledDDGS:
         def __enter__(self):
             return self
 
@@ -88,7 +91,7 @@ def test_search_web_falls_back_to_tavily(monkeypatch):
             return False
 
         def text(self, *a, **k):
-            raise RuntimeError("ratelimited")
+            raise AssertionError("DuckDuckGo must not be called when Tavily succeeds")
 
     class FakeTavily:
         def __init__(self, api_key):
@@ -97,18 +100,49 @@ def test_search_web_falls_back_to_tavily(monkeypatch):
         def search(self, query, max_results, search_depth):
             return {"results": [{"title": "T", "url": "https://t.example/", "content": "t snip"}]}
 
-    monkeypatch.setattr(duckduckgo_search, "DDGS", FailingDDGS)
+    monkeypatch.setattr(duckduckgo_search, "DDGS", MustNotBeCalledDDGS)
     monkeypatch.setattr("app.tools.web_search.settings.TAVILY_API_KEY", "test-key")
     import tavily
 
     monkeypatch.setattr(tavily, "TavilyClient", FakeTavily)
     results = ws.search_web("something")
     assert results == [{"title": "T", "link": "https://t.example/", "snippet": "t snip"}]
-    monkeypatch.setattr("app.tools.web_search.settings.TAVILY_API_KEY", "")
+
+
+def test_search_web_falls_back_to_duckduckgo(monkeypatch):
+    """When Tavily raises and a key is set, DuckDuckGo is used."""
+    import duckduckgo_search
+
+    class FakeDDGS:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def text(self, keywords, max_results, backend="auto"):
+            return [
+                {"title": "A", "href": "https://a.example/", "body": "snip A"},
+            ]
+
+    class FailingTavily:
+        def __init__(self, api_key):
+            self.api_key = api_key
+
+        def search(self, *a, **k):
+            raise RuntimeError("tavily down")
+
+    monkeypatch.setattr(duckduckgo_search, "DDGS", FakeDDGS)
+    monkeypatch.setattr("app.tools.web_search.settings.TAVILY_API_KEY", "test-key")
+    import tavily
+
+    monkeypatch.setattr(tavily, "TavilyClient", FailingTavily)
+    results = ws.search_web("something")
+    assert results == [{"title": "A", "link": "https://a.example/", "snippet": "snip A"}]
 
 
 def test_search_web_empty_when_all_fail(monkeypatch):
-    """No providers available -> [] (never raises)."""
+    """Both providers failing -> [] (never raises)."""
     import duckduckgo_search
 
     class FailingDDGS:
@@ -121,8 +155,18 @@ def test_search_web_empty_when_all_fail(monkeypatch):
         def text(self, *a, **k):
             raise RuntimeError("boom")
 
+    class FailingTavily:
+        def __init__(self, api_key):
+            self.api_key = api_key
+
+        def search(self, *a, **k):
+            raise RuntimeError("tavily boom")
+
     monkeypatch.setattr(duckduckgo_search, "DDGS", FailingDDGS)
-    monkeypatch.setattr("app.tools.web_search.settings.TAVILY_API_KEY", "")
+    monkeypatch.setattr("app.tools.web_search.settings.TAVILY_API_KEY", "test-key")
+    import tavily
+
+    monkeypatch.setattr(tavily, "TavilyClient", FailingTavily)
     assert ws.search_web("something") == []
 
 

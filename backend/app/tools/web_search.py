@@ -2,9 +2,12 @@
 Web search + page reading tools (Phase 3 — Agentic Roadmap).
 
 Search chain, in order:
-  1. DuckDuckGo (``duckduckgo-search``, free, no key).
-  2. Tavily (``tavily-python``) — only when DuckDuckGo fails, is
-     rate-limited, or returns nothing, and only when TAVILY_API_KEY is set.
+  1. Tavily (``tavily-python``) — first, when TAVILY_API_KEY is set
+     (Saad's choice 30 Nov 2026: Tavily's results are more on-topic
+     than DuckDuckGo's).
+  2. DuckDuckGo (``duckduckgo-search``, free, no key) — fallback when
+     Tavily fails, is rate-limited, or returns nothing; and the only
+     provider when no Tavily key is set.
 
 Page reading: ``httpx`` fetches the page (15 s timeout, 2 MB cap) and
 ``trafilatura`` extracts the clean article text (ads / menus stripped).
@@ -92,23 +95,27 @@ def _search_tavily(query: str, max_results: int) -> List[Dict[str, str]]:
 
 def search_web(query: str, max_results: int = DEFAULT_MAX_RESULTS) -> List[Dict[str, str]]:
     """Search the web for ``query``. Returns up to ``max_results`` rows of
-    {title, link, snippet}. DuckDuckGo first; Tavily only as a fallback.
+    {title, link, snippet}. Tavily first when a key is set; DuckDuckGo
+    as the fallback (and the only provider when no key is set).
     Returns [] (never raises) when every provider fails."""
     query = (query or "").strip()
     if not query:
         return []
+    if settings.TAVILY_API_KEY:
+        try:
+            results = _search_tavily(query, max_results)
+            if results:
+                return results[:max_results]
+            logger.info(f"Tavily returned nothing for {query!r}; trying DuckDuckGo.")
+        except Exception as e:
+            logger.warning(f"Tavily search failed for {query!r}: {e}")
     try:
         results = _search_duckduckgo(query, max_results)
         if results:
             return results[:max_results]
-        logger.info(f"DuckDuckGo returned nothing for {query!r}; trying Tavily.")
+        logger.info(f"DuckDuckGo returned nothing for {query!r}.")
     except Exception as e:
         logger.warning(f"DuckDuckGo search failed for {query!r}: {e}")
-    if settings.TAVILY_API_KEY:
-        try:
-            return _search_tavily(query, max_results)[:max_results]
-        except Exception as e:
-            logger.warning(f"Tavily search failed for {query!r}: {e}")
     return []
 
 
