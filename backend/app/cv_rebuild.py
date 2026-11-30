@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pymupdf as fitz
 
+from app import store
 from app.config import settings
 from app.cv_analyzer import (
     ACTION_VERBS,
@@ -716,13 +717,19 @@ def rebuild_cv(doc_id: str, cv_text: str) -> Tuple[bytes, str, Dict[str, Any]]:
             "Please try again in a moment."
         )
     pdf_bytes = render_cv_pdf(structured)
+    safe_name = re.sub(r"[^A-Za-z0-9\-]+", "-", structured["name"]).strip("-")
+    filename = f"CV-Rebuilt-{safe_name or 'Candidate'}.pdf"
+    if store.db_enabled():
+        # Postgres — survives redeploys (the file cache does not).
+        store.upsert_cv_artifact(
+            doc_id, rebuilt_pdf=pdf_bytes, rebuilt_filename=filename
+        )
+        return pdf_bytes, filename, structured
     path = _cv_rebuilt_path(doc_id)
     tmp_path = path.with_suffix(".tmp")
     with open(tmp_path, "wb") as f:
         f.write(pdf_bytes)
     tmp_path.replace(path)
-    safe_name = re.sub(r"[^A-Za-z0-9\-]+", "-", structured["name"]).strip("-")
-    filename = f"CV-Rebuilt-{safe_name or 'Candidate'}.pdf"
     sidecar = _rebuilt_sidecar_path(doc_id)
     with open(sidecar, "w", encoding="utf-8") as f:
         json.dump({"filename": filename}, f)
@@ -730,7 +737,18 @@ def rebuild_cv(doc_id: str, cv_text: str) -> Tuple[bytes, str, Dict[str, Any]]:
 
 
 def get_rebuilt_pdf(doc_id: str) -> Tuple[bytes, str]:
-    """Return (pdf_bytes, filename) for a previously rebuilt CV."""
+    """Return (pdf_bytes, filename) for a previously rebuilt CV.
+
+    Postgres first when DATABASE_URL is set, then the file cache —
+    so PDFs rebuilt before the database was wired up still download.
+    """
+    if store.db_enabled():
+        artifact = store.get_cv_artifact(doc_id)
+        if artifact and artifact.get("rebuilt_pdf"):
+            return (
+                artifact["rebuilt_pdf"],
+                artifact.get("rebuilt_filename") or "CV-Rebuilt.pdf",
+            )
     path = _cv_rebuilt_path(doc_id)
     if not path.exists():
         raise FileNotFoundError(f"No rebuilt CV cached for {doc_id}")

@@ -4,10 +4,11 @@ import FileUploader from './components/FileUploader';
 import YouTubeSummarizer from './components/YouTubeSummarizer';
 import ResearchPanel from './components/ResearchPanel';
 import CVAnalyzerPanel from './components/CVAnalyzerPanel';
+import ChatSessionsPanel from './components/ChatSessionsPanel';
 import ChatWindow from './components/ChatWindow';
 import CitationDrawer from './components/CitationDrawer';
 import SummaryPanel from './components/SummaryPanel';
-import { initSession, checkHealth, fetchDocuments } from './services/api';
+import { initSession, checkHealth, fetchDocuments, listChatSessions, deleteChatSession } from './services/api';
 
 export default function App() {
   const [backendHealth, setBackendHealth] = useState(null);
@@ -29,8 +30,53 @@ export default function App() {
   // Document whose summary panel is open (null = closed).
   const [summaryDoc, setSummaryDoc] = useState(null);
   // Sidebar tab: uploaded documents, the YouTube summarizer (Phase 2),
-  // the web research agent (Phase 3) or the CV Analyzer (Phase 5a).
+  // the web research agent (Phase 3), the CV Analyzer (Phase 5a), or
+  // saved chat sessions (general chat + sessions).
   const [sidebarTab, setSidebarTab] = useState('documents');
+  // Saved chat sessions: the list, which one is open, and whether the
+  // list is still loading. ChatWindow owns the open session's messages;
+  // App only tracks the selection so the panel can highlight it.
+  const [chatSessions, setChatSessions] = useState([]);
+  const [chatSessionsLoading, setChatSessionsLoading] = useState(true);
+  const [activeSessionId, setActiveSessionId] = useState(null);
+
+  const loadChatSessions = async () => {
+    try {
+      const sessions = await listChatSessions();
+      setChatSessions(Array.isArray(sessions) ? sessions : []);
+    } catch {
+      setChatSessions([]);
+    } finally {
+      setChatSessionsLoading(false);
+    }
+  };
+
+  const handleSelectSession = (sessionId) => {
+    setActiveSessionId(sessionId || null);
+  };
+
+  // A message was sent in a session (possibly a brand-new one created
+  // by ChatWindow): refresh the list and mark it active. The detail
+  // (history) is NOT refetched here — ChatWindow already holds the
+  // messages, and a mid-stream refetch would wipe the live answer.
+  const handleSessionActivity = async (sessionId) => {
+    await loadChatSessions();
+    if (sessionId) {
+      setActiveSessionId(sessionId);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId) => {
+    try {
+      await deleteChatSession(sessionId);
+    } catch (e) {
+      console.error('Delete chat session failed:', e);
+    }
+    if (sessionId === activeSessionId) {
+      setActiveSessionId(null);
+    }
+    await loadChatSessions();
+  };
 
   const loadInitialData = async () => {
     await initSession();
@@ -50,6 +96,7 @@ export default function App() {
 
   useEffect(() => {
     loadInitialData();
+    loadChatSessions();
     const interval = setInterval(async () => {
       const health = await checkHealth();
       setBackendHealth(health);
@@ -136,13 +183,14 @@ export default function App() {
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
-          {/* Sidebar tab switcher: Documents | YouTube | Research | CV Analyzer */}
+          {/* Sidebar tab switcher: Documents | YouTube | Research | CV Analyzer | Chats */}
           <div className="flex rounded-xl bg-slate-200/70 p-1 shrink-0" role="tablist" aria-label="Sidebar">
             {[
               { id: 'documents', label: 'Documents' },
               { id: 'youtube', label: 'YouTube' },
               { id: 'research', label: 'Research' },
               { id: 'cv', label: 'CV Analyzer' },
+              { id: 'chats', label: 'Chats' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -150,7 +198,7 @@ export default function App() {
                 role="tab"
                 aria-selected={sidebarTab === tab.id}
                 onClick={() => setSidebarTab(tab.id)}
-                className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                className={`flex-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   sidebarTab === tab.id
                     ? 'bg-white text-indigo-700 shadow-sm'
                     : 'text-slate-500 hover:text-slate-700'
@@ -170,6 +218,15 @@ export default function App() {
             <ResearchPanel />
           ) : sidebarTab === 'cv' ? (
             <CVAnalyzerPanel />
+          ) : sidebarTab === 'chats' ? (
+            <ChatSessionsPanel
+              sessions={chatSessions}
+              sessionsLoading={chatSessionsLoading}
+              activeSessionId={activeSessionId}
+              onSelectSession={handleSelectSession}
+              onNewSession={() => handleSelectSession(null)}
+              onDeleteSession={handleDeleteSession}
+            />
           ) : (
             <FileUploader
               onUploadComplete={handleUploadComplete}
@@ -191,6 +248,9 @@ export default function App() {
             isSidebarOpen={isSidebarOpen}
             onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
             onSummarize={setSummaryDoc}
+            activeSessionId={activeSessionId}
+            onSessionActivity={handleSessionActivity}
+            onNewSession={() => handleSelectSession(null)}
           />
         </main>
       </div>

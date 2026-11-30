@@ -9,9 +9,11 @@ import {
   BookOpen,
   ArrowUp,
   Bot,
+  Copy,
+  Check,
 } from 'lucide-react';
 import MessageItem from './MessageItem';
-import { streamQuery, agentChat } from '../services/api';
+import { streamQuery, agentChat, createChatSession, getChatSession, streamSessionMessage } from '../services/api';
 import { voiceEngine } from '../services/voice';
 
 const HERO_PROMPT_CARDS = [
@@ -45,7 +47,7 @@ const HERO_PROMPT_CARDS = [
   }
 ];
 
-export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, onSummarize }) {
+export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, onSummarize, activeSessionId, onSessionActivity, onNewSession }) {
   const [messages, setMessages] = useState([
     {
       id: 'welcome',
@@ -64,6 +66,15 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
   const [agentMode, setAgentMode] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isAutoVoiceEnabled, setIsAutoVoiceEnabled] = useState(false);
+  // Saved chat session open in this window (general chat + sessions).
+  // sessionIdRef mirrors the state synchronously: the selection effect
+  // must know whether this window already owns the session (created
+  // here, messages local) so it never refetches mid-stream and wipes
+  // the live answer.
+  const [sessionId, setSessionId] = useState(null);
+  const sessionIdRef = useRef(null);
+  const sessionOwnedRef = useRef(false);
+  const [copiedSession, setCopiedSession] = useState(false);
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
 
@@ -75,8 +86,88 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
     scrollToBottom();
   }, [messages, isStreaming]);
 
+  // A session was selected in the sidebar (or cleared): load its saved
+  // history — unless this window already owns it.
+  useEffect(() => {
+    if (!activeSessionId) {
+      sessionIdRef.current = null;
+      sessionOwnedRef.current = false;
+      setSessionId(null);
+      setMessages([
+        {
+          id: 'welcome',
+          role: 'assistant',
+          content: "Welcome to DocuMind AI. I operate under strict fact-grounding: every claim is verified against your uploaded document via hybrid retrieval and Hybrid Relevance Reranking. Ask me any question or click a suggestion below to begin.",
+          sources: [],
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+      return;
+    }
+    if (sessionOwnedRef.current && sessionIdRef.current === activeSessionId) {
+      return;
+    }
+    let cancelled = false;
+    getChatSession(activeSessionId)
+      .then((detail) => {
+        if (cancelled) return;
+        sessionIdRef.current = detail.id;
+        sessionOwnedRef.current = false;
+        setSessionId(detail.id);
+        const loaded = (detail.messages || []).map((m) => ({
+          id: `s${m.id}`,
+          role: m.role,
+          content: m.content,
+          sources: [],
+          timestamp: m.created_at
+            ? new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : '',
+          isStreaming: false,
+          status: 'done',
+        }));
+        setMessages(
+          loaded.length > 0
+            ? loaded
+            : [
+                {
+                  id: 'welcome',
+                  role: 'assistant',
+                  content: `New chat — ask anything. General questions are answered directly; document questions use the uploaded document.`,
+                  sources: [],
+                  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                },
+              ]
+        );
+      })
+      .catch((err) => {
+        console.error('Load chat session failed:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId]);
+
+  const handleCopySessionId = async () => {
+    if (!sessionId) return;
+    try {
+      await navigator.clipboard.writeText(sessionId);
+      setCopiedSession(true);
+      setTimeout(() => setCopiedSession(false), 1500);
+    } catch {
+      // Clipboard unavailable — the ID is still visible to copy by hand.
+    }
+  };
+
   const handleClearHistory = () => {
     voiceEngine.stopSpeaking();
+    if (sessionId && onNewSession) {
+      // A saved session is open: start a new chat. The saved one stays
+      // in the Chats list and can be reopened.
+      sessionIdRef.current = null;
+      sessionOwnedRef.current = false;
+      setSessionId(null);
+      onNewSession();
+    }
     setMessages([
       {
         id: 'welcome',
@@ -171,31 +262,101 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
 
     try {
       if (agentMode) {
-        // Unified main agent: router picks the specialist, the
-        // fact-checker verifies, the synthesizer answers with citations.
-        // The step timeline arrives with the answer (not streamed).
-        const result = await agentChat(queryToSend, activeDoc);
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-        setIsStreaming(false);
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMessageId
-              ? {
-                  ...msg,
-                  content: result.answer || '',
-                  sources: result.sources || [],
-                  agentSteps: result.steps || [],
-                  verification: result.verification || null,
-                  intent: result.intent || null,
-                  isStreaming: false,
-                  status: 'done',
-                }
-              : msg
-          )
-        );
-        if (isAutoVoiceEnabled && result.answer) {
-          voiceEngine.speakText(result.answer);
+        // Agent-mode chats run in a saved session: create one on the
+        // first message, then stream the answer token by token. The
+        // server routes every question (general chat, documents,
+        // YouTube, research, compare) and saves both messages.
+        let sid = sessionId;
+        if (!sid) {
+          try {
+            const created = await createChatSession();
+            sid = created.id;
+            sessionIdRef.current = sid;
+            sessionOwnedRef.current = true;
+            setSessionId(sid);
+            if (onSessionActivity) onSessionActivity(sid);
+          } catch (e) {
+            // Creating the session failed — fall back to the plain
+            // agent endpoint (no history saved) instead of failing.
+            console.error('Create chat session failed:', e);
+            const result = await agentChat(queryToSend, activeDoc);
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+            setIsStreaming(false);
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMessageId
+                  ? {
+                      ...msg,
+                      content: result.answer || '',
+                      sources: result.sources || [],
+                      agentSteps: result.steps || [],
+                      verification: result.verification || null,
+                      intent: result.intent || null,
+                      isStreaming: false,
+                      status: 'done',
+                    }
+                  : msg
+              )
+            );
+            if (isAutoVoiceEnabled && result.answer) {
+              voiceEngine.speakText(result.answer);
+            }
+            return;
+          }
+        }
+        let intent = null;
+        let streamError = null;
+        await streamSessionMessage(sid, queryToSend, activeDoc, {
+          onIntent: (value) => {
+            intent = value;
+          },
+          onToken: (token) => {
+            accumulatedAnswer += token;
+            scheduleFlush();
+          },
+          onDone: ({ answer, intent: doneIntent }) => {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+            setIsStreaming(false);
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMessageId
+                  ? {
+                      ...msg,
+                      content: answer || accumulatedAnswer,
+                      intent: doneIntent || intent,
+                      isStreaming: false,
+                      status: 'done',
+                    }
+                  : msg
+              )
+            );
+            if (isAutoVoiceEnabled && (answer || accumulatedAnswer)) {
+              voiceEngine.speakText(answer || accumulatedAnswer);
+            }
+            if (onSessionActivity) onSessionActivity(sid);
+          },
+          onError: (err) => {
+            streamError = err;
+          },
+        });
+        if (streamError) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === assistantMessageId
+                ? {
+                    ...msg,
+                    content: `Error retrieving response: ${streamError.message}`,
+                    isStreaming: false,
+                    status: 'done',
+                  }
+                : msg
+            )
+          );
+          setIsStreaming(false);
         }
         return;
       }
@@ -294,13 +455,34 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
         </div>
 
         <div className="flex items-center space-x-3 shrink-0">
+          {/* Saved session id — copy it to reopen this chat later */}
+          {sessionId && (
+            <div className="hidden md:flex items-center space-x-1.5 text-slate-500">
+              <span className="text-slate-400 font-medium">Session:</span>
+              <code className="font-mono font-semibold text-slate-700">{sessionId}</code>
+              <button
+                type="button"
+                onClick={handleCopySessionId}
+                aria-label="Copy session ID"
+                title="Copy session ID — reopen this chat later with its ID"
+                className="text-slate-400 hover:text-indigo-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded p-0.5"
+              >
+                {copiedSession ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          )}
+
           {/* Agent mode (Phase 4): one main agent for everything */}
           <button
             type="button"
             onClick={() => setAgentMode(!agentMode)}
             aria-label={agentMode ? 'Turn off agent mode' : 'Turn on agent mode'}
             aria-pressed={agentMode}
-            title={agentMode ? 'Agent mode on — the main agent routes every question' : 'Agent mode off — plain document Q&A'}
+            title={agentMode ? 'Agent mode on — the main agent routes every question and saves the chat' : 'Agent mode off — plain document Q&A'}
             className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
               agentMode
                 ? 'bg-indigo-600 text-white shadow-sm'

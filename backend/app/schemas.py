@@ -135,6 +135,39 @@ class CvMatchRequest(BaseModel):
     job_description: str = Field(..., description="Full job posting text to match the CV against")
 
 
+class ChatMessageRequest(BaseModel):
+    message: str = Field(..., description="Message to send in this chat session")
+    doc_id: Optional[str] = Field(None, description="Active document id, when the message is about a document")
+
+
+class ChatMessageResponse(BaseModel):
+    id: int
+    role: str
+    content: str
+    created_at: Optional[str] = None
+
+
+class ChatSessionResponse(BaseModel):
+    id: str
+    title: str
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    message_count: int = 0
+
+
+class ChatSessionDetailResponse(BaseModel):
+    id: str
+    title: str
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    message_count: int = 0
+    messages: List[ChatMessageResponse] = Field(default_factory=list)
+
+
+class ChatSessionCreateRequest(BaseModel):
+    title: Optional[str] = Field(None, description="Optional session title (defaults to 'New chat')")
+
+
 class AgentStep(BaseModel):
     node: str
     message: str

@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     
     # Background Task Broker
     REDIS_URL: str = "redis://localhost:6379/0"
+
+    # Chat sessions + CV artifacts (general chat): a Postgres URL
+    # (Supabase in production). When unset, sessions and CV artifacts
+    # live in memory only and are lost on restart — see app/store.py.
+    # Never a SQLite file in production.
+    DATABASE_URL: str = ""
     
     # Embedding & Reranker Local Models (Ultra-lightweight for 512MB RAM cloud instances)
     EMBEDDING_MODEL_NAME: str = "sentence-transformers/all-MiniLM-L6-v2"

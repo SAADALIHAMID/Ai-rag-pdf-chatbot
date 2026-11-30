@@ -12,10 +12,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sse_starlette.sse import EventSourceResponse
 
+from app import store
 from app.config import settings
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse
+from app.agents.general_chat import stream_general_chat
 from app.agents.researcher import run_research
-from app.agents.router import run_agent
+from app.agents.router import _classify, run_agent
 from app.youtube import (
     run_youtube_job,
     init_youtube_job,
@@ -137,7 +139,10 @@ async def health():
         "embedding_model": settings.EMBEDDING_MODEL_NAME,
         "reranker_model": settings.RERANKER_MODEL_NAME,
         "groq_model": settings.GROQ_MODEL,
-        "groq_configured": bool(settings.GROQ_API_KEY and settings.GROQ_API_KEY != "your_groq_api_key_here")
+        "groq_configured": bool(settings.GROQ_API_KEY and settings.GROQ_API_KEY != "your_groq_api_key_here"),
+        # False until DATABASE_URL is set — chat history is then
+        # in-memory only and lost on restart (see app/store.py).
+        "chat_persistent": store.is_persistent(),
     }
 
 @app.post("/api/upload", response_model=UploadResponse)
@@ -757,6 +762,121 @@ async def agent_chat(request: AgentChatRequest):
         verification=result["verification"],
         total_time=round(time.time() - start_time, 3),
     )
+
+
+@app.post("/api/chat/sessions", response_model=ChatSessionResponse, status_code=201)
+async def create_chat_session(request: ChatSessionCreateRequest = ChatSessionCreateRequest()):
+    """Create a chat session (general chat + saved sessions).
+
+    Returns the session id — the user reopens the conversation with
+    it. The title comes from the first user message.
+    """
+    return store.create_session(request.title)
+
+
+@app.get("/api/chat/sessions", response_model=List[ChatSessionResponse])
+async def list_chat_sessions():
+    """All chat sessions, most recently updated first."""
+    return store.list_sessions()
+
+
+@app.get("/api/chat/sessions/{session_id}", response_model=ChatSessionDetailResponse)
+async def get_chat_session(session_id: str):
+    """One session with its full message history."""
+    data = store.get_session(session_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"No chat session {session_id}.")
+    return data
+
+
+@app.delete("/api/chat/sessions/{session_id}")
+async def delete_chat_session(session_id: str):
+    """Delete a session and its messages."""
+    if not store.delete_session(session_id):
+        raise HTTPException(status_code=404, detail=f"No chat session {session_id}.")
+    return {"status": "success", "message": f"Session {session_id} deleted."}
+
+
+@app.post("/api/chat/sessions/{session_id}/message")
+async def send_chat_session_message(session_id: str, request: ChatMessageRequest):
+    """Send a message in a saved chat session.
+
+    Streams SSE events: {"event": "intent"} (the router's decision),
+    {"event": "token"} (answer text, as it arrives), then
+    {"event": "done"} with the full answer. The user message and the
+    final assistant reply are saved in the session, so reopening it
+    restores the conversation. General questions stream token by
+    token from the LLM; other intents run the main agent and stream
+    the finished answer in chunks.
+    """
+    message = (request.message or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    if len(message) > 2000:
+        raise HTTPException(status_code=400, detail="Message is too long (max 2000 characters).")
+    session = store.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"No chat session {session_id}.")
+    history = [
+        {"role": m["role"], "content": m["content"]}
+        for m in session.get("messages", [])
+    ][-20:]
+    try:
+        store.add_message(session_id, "user", message)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"No chat session {session_id}.")
+
+    async def sse_message_generator():
+        full_answer = ""
+        try:
+            has_docs = bool(request.doc_id) or bool(
+                await asyncio.to_thread(vector_store.get_all_documents)
+            )
+            classification = await asyncio.to_thread(_classify, message, has_docs)
+            intent = classification.get("intent", "general_chat")
+            yield {"event": "intent", "data": json.dumps({"intent": intent})}
+            if intent == "general_chat":
+                async for token in stream_general_chat(message, history):
+                    full_answer += token
+                    yield {"event": "token", "data": json.dumps({"text": token})}
+            else:
+                result = await asyncio.to_thread(
+                    run_agent,
+                    message,
+                    [request.doc_id] if request.doc_id else None,
+                    history,
+                )
+                full_answer = result.get("answer", "")
+                # Stream the finished answer in chunks so the UI
+                # always receives tokens.
+                for i in range(0, len(full_answer), 200):
+                    yield {
+                        "event": "token",
+                        "data": json.dumps({"text": full_answer[i : i + 200]}),
+                    }
+            yield {
+                "event": "done",
+                "data": json.dumps({"answer": full_answer, "intent": intent}),
+            }
+        except RuntimeError as e:
+            # GROQ_API_KEY missing (llm_client raises RuntimeError).
+            yield {"event": "error", "data": json.dumps({"error": str(e)})}
+        except Exception as e:
+            logger.error(f"Chat session message failed: {e}", exc_info=True)
+            yield {
+                "event": "error",
+                "data": json.dumps(
+                    {"error": "Sorry, something went wrong. Please try again."}
+                ),
+            }
+        finally:
+            if full_answer.strip():
+                try:
+                    store.add_message(session_id, "assistant", full_answer)
+                except KeyError:
+                    pass
+
+    return EventSourceResponse(sse_message_generator())
 
 
 @app.delete("/api/documents/{doc_id}")

@@ -44,6 +44,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from app import store
 from app.config import settings
 from app.llm import llm_client
 
@@ -724,6 +725,11 @@ def _cache_path(doc_id: str) -> Path:
 
 
 def _write_cache(doc_id: str, payload: Dict[str, Any]) -> None:
+    """Cache an analysis report — Postgres when DATABASE_URL is set,
+    files otherwise (see app/store.py)."""
+    if store.db_enabled():
+        store.upsert_cv_artifact(doc_id, analysis=payload)
+        return
     path = _cache_path(doc_id)
     tmp_path = path.with_suffix(".tmp")
     with open(tmp_path, "w", encoding="utf-8") as f:
@@ -732,7 +738,17 @@ def _write_cache(doc_id: str, payload: Dict[str, Any]) -> None:
 
 
 def get_cached_cv_analysis(doc_id: str) -> Dict[str, Any]:
-    """Return a previously generated CV analysis, or raise FileNotFoundError."""
+    """Return a previously generated CV analysis, or raise FileNotFoundError.
+
+    Postgres first when DATABASE_URL is set, then the file cache —
+    so reports analyzed before the database was wired up still load.
+    """
+    if store.db_enabled():
+        artifact = store.get_cv_artifact(doc_id)
+        if artifact and artifact.get("analysis"):
+            data = dict(artifact["analysis"])
+            data["cached"] = True
+            return data
     path = _cache_path(doc_id)
     if not path.exists():
         raise FileNotFoundError(f"No CV analysis cached for {doc_id}")
@@ -743,6 +759,11 @@ def get_cached_cv_analysis(doc_id: str) -> Dict[str, Any]:
 
 
 def delete_cached_cv_analysis(doc_id: str) -> None:
+    if store.db_enabled():
+        try:
+            store.upsert_cv_artifact(doc_id, analysis=None)
+        except RuntimeError:
+            pass
     try:
         _cache_path(doc_id).unlink()
     except FileNotFoundError:
@@ -776,7 +797,14 @@ def _cv_rebuilt_path(doc_id: str) -> Path:
 
 
 def store_cv_text(doc_id: str, text: str) -> None:
-    """Store the parsed CV text for later JD matching / rebuild."""
+    """Store the parsed CV text for later JD matching / rebuild.
+
+    Postgres when DATABASE_URL is set (survives redeploys), files
+    otherwise.
+    """
+    if store.db_enabled():
+        store.upsert_cv_artifact(doc_id, cv_text=text)
+        return
     path = _cv_text_path(doc_id)
     tmp_path = path.with_suffix(".tmp")
     with open(tmp_path, "w", encoding="utf-8") as f:
@@ -785,7 +813,15 @@ def store_cv_text(doc_id: str, text: str) -> None:
 
 
 def get_cv_text(doc_id: str) -> str:
-    """Return the stored CV text, or raise FileNotFoundError."""
+    """Return the stored CV text, or raise FileNotFoundError.
+
+    Postgres first when DATABASE_URL is set, then the file cache —
+    so CVs analyzed before the database was wired up still work.
+    """
+    if store.db_enabled():
+        artifact = store.get_cv_artifact(doc_id)
+        if artifact and artifact.get("cv_text"):
+            return artifact["cv_text"]
     path = _cv_text_path(doc_id)
     if not path.exists():
         raise FileNotFoundError(f"No CV text stored for {doc_id}")
@@ -794,7 +830,11 @@ def get_cv_text(doc_id: str) -> str:
 
 def delete_cv_artifacts(doc_id: str) -> None:
     """Remove every cached artifact for a CV (analysis, text, JD
-    match, rebuilt PDF). Used by the document DELETE endpoint."""
+    match, rebuilt PDF). Used by the document DELETE endpoint.
+    Cleans both the database row and any files (mixed state from
+    before the database was wired up)."""
+    if store.db_enabled():
+        store.delete_cv_artifact(doc_id)
     for path in (
         _cache_path(doc_id),
         _cv_text_path(doc_id),
