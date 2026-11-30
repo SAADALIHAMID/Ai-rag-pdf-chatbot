@@ -40,7 +40,12 @@ from app.summarizer import (
     DocumentNotFoundError,
     SummaryNotGeneratedError,
 )
-from app.parser import calculate_md5
+from app.parser import calculate_md5, parse_document
+from app.cv_analyzer import (
+    analyze_cv_text,
+    delete_cached_cv_analysis,
+    get_cached_cv_analysis,
+)
 from app.embeddings import embedding_engine
 from app.vectorstore import vector_store
 from app.hybrid_retriever import hybrid_retriever
@@ -60,6 +65,10 @@ logger = logging.getLogger("rag_fastapi")
 # Upload size limit: must match the gateway multer limit (20 MB) and the
 # frontend check in FileUploader.jsx. Change all three together.
 MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024
+
+# CV Analyzer (Phase 5a): a CV is short, so the limit is lower than the
+# 20 MB document upload limit.
+CV_MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024
 
 
 def _safe_filename(filename: str) -> str:
@@ -515,6 +524,67 @@ async def read_youtube_usage():
     return YoutubeUsageResponse(**get_youtube_usage())
 
 
+@app.post("/api/cv/analyze")
+async def analyze_cv(file: UploadFile = File(...)):
+    """CV Analyzer (Phase 5a): upload a CV PDF, get a structured report.
+
+    Returns the full report JSON (overall score, category scores,
+    strengths, issues with suggestions, top 3 fixes) plus doc_id.
+    The report is cached, so GET /api/cv/analyze/{doc_id} serves it
+    again without re-running the analysis.
+    """
+    filename = file.filename or "cv.pdf"
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400, detail="Please upload a PDF file."
+        )
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(contents) > CV_MAX_UPLOAD_SIZE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="File too large. Maximum CV upload size is 5 MB.",
+        )
+
+    try:
+        pages_data, total_pages, _file_hash = parse_document(contents, filename)
+    except Exception as e:
+        logger.error(f"CV parse failed for {filename!r}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=422,
+            detail="We couldn't read this PDF. Please upload a valid PDF file.",
+        )
+    cv_text = "\n".join(p["text"] for p in pages_data).strip()
+    if len(cv_text) < 50:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "We couldn't read any text from this PDF. It may be a "
+                "scanned image — please upload a text-based PDF."
+            ),
+        )
+
+    doc_id = f"cv_{uuid.uuid4().hex[:8]}"
+    # The LLM call is synchronous; run it off the event loop like the
+    # agent endpoint does (asyncio.to_thread).
+    report = await asyncio.to_thread(
+        analyze_cv_text, cv_text, doc_id, filename, total_pages
+    )
+    return report
+
+
+@app.get("/api/cv/analyze/{doc_id}")
+async def read_cv_analysis(doc_id: str):
+    """Return a cached CV analysis report (see POST /api/cv/analyze)."""
+    try:
+        return get_cached_cv_analysis(doc_id)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=404, detail=f"No CV analysis found for {doc_id}."
+        )
+
+
 @app.post("/api/research")
 async def research_topic(request: ResearchRequest):
     """Web research agent (Phase 3): research any topic on the live web.
@@ -589,6 +659,7 @@ async def delete_document(doc_id: str):
         hybrid_retriever.update_bm25_index()
         delete_cached_summaries(doc_id)
         delete_transcript_cache(doc_id)
+        delete_cached_cv_analysis(doc_id)
         return {"status": "success", "message": f"Document {doc_id} deleted."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

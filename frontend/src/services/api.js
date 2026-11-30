@@ -146,6 +146,41 @@ export async function fetchYoutubeUsage() {
 }
 
 /**
+ * CV Analyzer (Phase 5a): upload a CV PDF, get the structured report.
+ * Returns the report JSON plus doc_id; the report is cached server-side.
+ */
+export async function analyzeCv(file) {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_BASE}/cv/analyze`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: form,
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "CV analysis failed");
+  }
+
+  return await res.json();
+}
+
+export async function fetchCvAnalysis(docId) {
+  try {
+    const res = await fetch(`${API_BASE}/cv/analyze/${docId}`, {
+      headers: getAuthHeaders(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error("Failed to fetch CV analysis");
+    return await res.json();
+  } catch (err) {
+    console.error("fetchCvAnalysis error:", err);
+    throw err;
+  }
+}
+
+/**
  * Web Research agent (Phase 3): stream live steps + final report via SSE.
  * Callbacks: onStep(stepText), onReport(report), onError(error).
  * Events from the backend: "step" | "report" | "done" | "error".
