@@ -14,7 +14,13 @@ from sse_starlette.sse import EventSourceResponse
 
 from app import store
 from app.config import settings
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse
+from app.jobs import (
+    public_research_error,
+    research_summary,
+    run_research_job,
+    start_background,
+)
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse
 from app.agents.general_chat import stream_general_chat
 from app.agents.researcher import run_research
 from app.agents.router import _classify, run_agent
@@ -22,7 +28,6 @@ from app.youtube import (
     run_youtube_job,
     init_youtube_job,
     get_youtube_job,
-    youtube_busy,
     extract_video_id,
     get_usage as get_youtube_usage,
     build_text_chunks,
@@ -489,11 +494,15 @@ async def create_youtube_summary(
     request: YoutubeSummaryRequest, background_tasks: BackgroundTasks
 ):
     """Start a YouTube video summary job (async — transcript fetch can
-    take 30-60 seconds). Poll GET /api/youtube/summary/{job_id}.
+    take 30-60 seconds). Poll GET /api/youtube/summary/{job_id} or
+    GET /api/jobs/{job_id}. The job is also saved as a run, so it
+    reopens later from History.
 
-    Limits: 100 completed summaries per calendar month, one active job
-    at a time, 30 minutes maximum video length. All limits return 429
-    with a plain-English message.
+    Limits: 100 completed summaries per calendar month, 30 minutes
+    maximum video length. Multiple jobs may run at the same time (the
+    old one-job-at-a-time lock was removed 30 Nov 2026 — multi-agent
+    parallel sessions). All limits return 429 with a plain-English
+    message.
     """
     if request.detail not in ("short", "detailed"):
         raise HTTPException(status_code=400, detail="detail must be 'short' or 'detailed'.")
@@ -507,12 +516,18 @@ async def create_youtube_summary(
             status_code=429,
             detail=f"Monthly YouTube limit reached ({usage['limit']} videos per month). Try again next month.",
         )
-    if youtube_busy():
-        raise HTTPException(
-            status_code=429,
-            detail="Another YouTube summary is already running. Please wait for it to finish and try again.",
-        )
     job_id = f"ytjob_{uuid.uuid4().hex[:12]}"
+    # The run id IS the job id: the same id polls the job
+    # (GET /api/jobs/{id}) and reopens the saved run (GET /api/runs/{id}).
+    store.create_run(
+        "youtube",
+        request.url,
+        input_summary=request.url,
+        run_id=job_id,
+        status="processing",
+        stage="Queued",
+        progress=0,
+    )
     init_youtube_job(job_id)
     background_tasks.add_task(run_youtube_job, job_id, request.url, request.detail)
     return {"job_id": job_id, "status": "processing", "stage": "Queued", "progress": 0}
@@ -583,6 +598,22 @@ async def analyze_cv(file: UploadFile = File(...)):
     report = await asyncio.to_thread(
         analyze_cv_text, cv_text, doc_id, filename, total_pages
     )
+    # Save the run (multi-agent History): reopening it shows the
+    # report without re-running the analysis.
+    try:
+        score = report.get("overall_score")
+        store.create_run(
+            "cv",
+            f"CV analysis — {filename}",
+            input_summary=f"{filename} ({total_pages} pages)",
+            status="done",
+            result=report,
+            result_summary=(
+                f"Score {score}/100" if score is not None else "Analysis complete"
+            ),
+        )
+    except Exception:
+        logger.debug("CV run recording failed", exc_info=True)
     return report
 
 
@@ -628,6 +659,17 @@ async def match_cv_against_job(doc_id: str, request: CvMatchRequest):
     report = await asyncio.to_thread(
         match_jd_against_cv, cv_text, job_description, doc_id
     )
+    try:
+        store.create_run(
+            "cv",
+            f"JD match — {doc_id}",
+            input_summary=job_description[:200],
+            status="done",
+            result=report,
+            result_summary=f"Match {report.get('match_score')}/100",
+        )
+    except Exception:
+        logger.debug("CV run recording failed", exc_info=True)
     return report
 
 
@@ -650,6 +692,19 @@ async def rebuild_cv_pdf(doc_id: str):
         )
     except ValueError as e:
         raise HTTPException(status_code=502, detail=str(e))
+    # The run stores a pointer (doc_id + filename), not the PDF
+    # bytes — GET /api/cv/analyze/{doc_id}/rebuild serves the file.
+    try:
+        store.create_run(
+            "cv",
+            f"Rebuilt CV — {filename}",
+            input_summary=doc_id,
+            status="done",
+            result={"doc_id": doc_id, "filename": filename},
+            result_summary=f"Rebuilt CV ready: {filename}",
+        )
+    except Exception:
+        logger.debug("CV run recording failed", exc_info=True)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -674,38 +729,23 @@ async def download_rebuilt_cv(doc_id: str):
     )
 
 
-def _public_research_error(error: Exception) -> str:
-    """Map provider/internal errors to plain English for the UI.
-
-    The ResearchPanel shows the error text verbatim, so a raw Groq
-    dump (e.g. 'Error code: 400 ... failed_generation ...') must never
-    reach it. Anything that smells like a provider/tool-call failure
-    becomes one plain sentence.
-    """
-    text = str(error)
-    lowered = text.lower()
-    if any(
-        marker in lowered
-        for marker in (
-            "failed_generation",
-            "invalid_request_error",
-            "tool call",
-            "error code:",
-            "groq",
-        )
-    ):
-        return "The web search failed. Please try again."
-    return f"Research failed: {text}"
+# Kept importable from app.main (tests import it): the sanitizer
+# lives in app.jobs so the background runner can use it too.
+_public_research_error = public_research_error
 
 
 @app.post("/api/research")
 async def research_topic(request: ResearchRequest):
     """Web research agent (Phase 3): research any topic on the live web.
 
-    Streams SSE events: {"event": "step"} while the agent searches and
-    reads pages, then {"event": "report"} with the structured report,
-    then {"event": "done"}. No real network in tests — the researcher
-    is mocked there; the live check runs against DuckDuckGo.
+    Default: streams SSE events ({"event": "step"} while the agent
+    searches and reads pages, then {"event": "report"} with the
+    structured report, then {"event": "done"}). With
+    {"background": true} it returns 202 + job_id immediately and
+    runs in the background — poll GET /api/jobs/{job_id}.
+
+    Either way the run is saved (agent "research"), so History can
+    reopen the report without re-running the agent.
     """
     query = (request.query or "").strip()
     if not query:
@@ -713,15 +753,69 @@ async def research_topic(request: ResearchRequest):
     if len(query) > 500:
         raise HTTPException(status_code=400, detail="Research query is too long (max 500 characters).")
 
+    if request.background:
+        run = store.create_run(
+            "research",
+            query,
+            input_summary=(request.context or "").strip() or query,
+            status="queued",
+            stage="Queued",
+            progress=0,
+        )
+        start_background(run_research_job(run["id"], query, request.context))
+        return JSONResponse(
+            status_code=202,
+            content={
+                "job_id": run["id"],
+                "agent": "research",
+                "status": "queued",
+                "stage": "Queued",
+                "progress": 0,
+            },
+        )
+
+    run = store.create_run(
+        "research",
+        query,
+        input_summary=(request.context or "").strip() or query,
+        status="processing",
+        stage="Searching the web",
+        progress=5,
+    )
+    run_id = run["id"]
+
     async def sse_research_generator():
         try:
             async for event in run_research(query, context=request.context):
+                if event.get("type") == "report":
+                    report = event.get("report") or {}
+                    try:
+                        store.update_run(
+                            run_id,
+                            status="done",
+                            stage="Report ready",
+                            progress=100,
+                            result=report,
+                            result_summary=research_summary(report),
+                        )
+                    except Exception:
+                        logger.debug("Research run recording failed", exc_info=True)
                 yield {"event": event.get("type", "step"), "data": json.dumps(event)}
         except RuntimeError as e:
             # GROQ_API_KEY missing (llm_client raises RuntimeError).
+            try:
+                store.update_run(run_id, status="error", stage="Failed", error=str(e))
+            except Exception:
+                pass
             yield {"event": "error", "data": json.dumps({"error": str(e)})}
         except Exception as e:
             logger.error(f"Research failed for {query!r}: {e}", exc_info=True)
+            try:
+                store.update_run(
+                    run_id, status="error", stage="Failed", error=_public_research_error(e)
+                )
+            except Exception:
+                pass
             yield {"event": "error", "data": json.dumps({"error": _public_research_error(e)})}
 
     return EventSourceResponse(sse_research_generator())
@@ -754,6 +848,25 @@ async def agent_chat(request: AgentChatRequest):
     except Exception as e:
         logger.error(f"Agent chat failed for {message[:80]!r}: {e}", exc_info=True)
         raise HTTPException(status_code=502, detail=f"Agent failed: {e}")
+    # Save the run (multi-agent History): the agent is the routed
+    # intent (research / youtube / general_chat / qa / summary /
+    # compare), so past agent answers reopen without re-running.
+    try:
+        answer = result.get("answer", "") or ""
+        store.create_run(
+            result.get("intent", "general_chat"),
+            message,
+            input_summary=message,
+            status="done",
+            result={
+                "answer": answer,
+                "sources": result.get("sources", []),
+                "verification": result.get("verification", {}),
+            },
+            result_summary=answer[:200],
+        )
+    except Exception:
+        logger.debug("Agent run recording failed", exc_info=True)
     return AgentChatResponse(
         answer=result["answer"],
         intent=result["intent"],
@@ -877,6 +990,57 @@ async def send_chat_session_message(session_id: str, request: ChatMessageRequest
                     pass
 
     return EventSourceResponse(sse_message_generator())
+
+
+# ---------------------------------------------------------------------------
+# Agent runs (History) + background jobs (multi-agent parallel sessions)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/runs", response_model=List[AgentRunResponse])
+async def list_agent_runs(agent: Optional[str] = None, limit: int = 50):
+    """Saved runs of every agent (History): research, YouTube, CV,
+    agent chat — most recent first. ``agent`` filters by agent.
+    The list omits the full result; reopen a run to get it."""
+    return store.list_runs(agent=agent, limit=limit)
+
+
+@app.get("/api/runs/{run_id}", response_model=AgentRunDetailResponse)
+async def get_agent_run(run_id: str):
+    """One saved run with its full result — reopen a past report,
+    summary or CV result without re-running the agent."""
+    data = store.get_run(run_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"No run {run_id}.")
+    return data
+
+
+@app.delete("/api/runs/{run_id}")
+async def delete_agent_run(run_id: str):
+    """Delete a saved run."""
+    if not store.delete_run(run_id):
+        raise HTTPException(status_code=404, detail=f"No run {run_id}.")
+    return {"status": "success", "message": f"Run {run_id} deleted."}
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobResponse)
+async def get_background_job(job_id: str):
+    """Poll a background job (research or YouTube): live status,
+    stage, progress and steps while it runs; the full result when
+    it is done. A job id IS a run id — the same record backs both."""
+    data = store.get_run(job_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"No job {job_id}.")
+    return {
+        "job_id": data["id"],
+        "agent": data["agent"],
+        "status": data["status"],
+        "stage": data["stage"],
+        "progress": data["progress"],
+        "steps": data["steps"],
+        "result": data.get("result"),
+        "error": data.get("error"),
+    }
 
 
 @app.delete("/api/documents/{doc_id}")

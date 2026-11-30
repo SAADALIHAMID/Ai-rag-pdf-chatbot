@@ -106,6 +106,7 @@ class YoutubeUsageResponse(BaseModel):
 class ResearchRequest(BaseModel):
     query: str = Field(..., description="Topic to research on the live web (restaurant, company, product, person)")
     context: Optional[str] = Field(None, description="Optional extra context from the user")
+    background: bool = Field(False, description="True: run in the background and return 202 + job_id instead of streaming SSE")
 
 
 class ResearchSource(BaseModel):
@@ -180,3 +181,39 @@ class AgentChatResponse(BaseModel):
     sources: List[Dict[str, Any]] = Field(default_factory=list)
     verification: Dict[str, Any] = Field(default_factory=dict)
     total_time: float = 0.0
+
+
+class AgentRunResponse(BaseModel):
+    """One saved agent run (History list view — no full result)."""
+
+    id: str
+    agent: str
+    title: str
+    input_summary: Optional[str] = None
+    status: str  # queued | processing | done | error
+    stage: str = ""
+    progress: int = 0
+    steps: List[str] = Field(default_factory=list)
+    result_summary: Optional[str] = None
+    error: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class AgentRunDetailResponse(AgentRunResponse):
+    """One saved run with its full result (reopen without re-running)."""
+
+    result: Optional[Dict[str, Any]] = None
+
+
+class JobResponse(BaseModel):
+    """Poll view of a background job (research or YouTube)."""
+
+    job_id: str
+    agent: str
+    status: str  # queued | processing | done | error
+    stage: str = ""
+    progress: int = 0
+    steps: List[str] = Field(default_factory=list)
+    result: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None

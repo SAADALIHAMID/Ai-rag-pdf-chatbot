@@ -449,11 +449,104 @@ def test_post_validation_and_unknown_job():
     assert usage["remaining"] == 100 - usage["used"]
 
 
-def test_post_busy_returns_429(monkeypatch):
-    monkeypatch.setattr("app.main.youtube_busy", lambda: True)
-    resp = client.post("/api/youtube/summary", json={"url": VIDEO_URL})
-    assert resp.status_code == 429
-    assert "already running" in resp.json()["detail"]
+def test_two_youtube_jobs_accepted_and_saved(monkeypatch):
+    """Two jobs posted back-to-back are both accepted (no 429
+    'already running' any more), both complete, and both save a run
+    (History) under their job id."""
+    calls = []
+    monkeypatch.setattr(llm_client, "complete", make_fake_complete(calls))
+    monkeypatch.setattr("app.youtube.fetch_transcript", lambda u: _http_fetch(u))
+
+    vid_a, vid_b = "aBcDeFgHiJ1", "aBcDeFgHiJ2"
+    resp_a = client.post("/api/youtube/summary", json={"url": f"https://youtu.be/{vid_a}"})
+    resp_b = client.post("/api/youtube/summary", json={"url": f"https://youtu.be/{vid_b}"})
+    assert resp_a.status_code == 202, resp_a.text
+    assert resp_b.status_code == 202, resp_b.text
+    job_a, job_b = resp_a.json()["job_id"], resp_b.json()["job_id"]
+    assert job_a != job_b
+
+    done = {}
+    for _ in range(60):
+        for job_id, key in ((job_a, "a"), (job_b, "b")):
+            job = client.get(f"/api/youtube/summary/{job_id}").json()
+            if job["status"] in ("done", "error"):
+                done[key] = job
+        if len(done) == 2:
+            break
+        time.sleep(0.5)
+    assert done.get("a", {}).get("status") == "done", done
+    assert done.get("b", {}).get("status") == "done", done
+    run_a = client.get(f"/api/runs/{job_a}").json()
+    assert run_a["agent"] == "youtube" and run_a["status"] == "done"
+    assert run_a["result"]["video_id"] == vid_a
+    # Clean up.
+    client.delete(f"/api/documents/yt_{vid_a}")
+    client.delete(f"/api/documents/yt_{vid_b}")
+
+
+def _http_fetch(url):
+    vid = url.rsplit("=", 1)[-1].rsplit("/", 1)[-1][:11]
+    segments = make_segments(n=30, step=4.0)
+    return make_result(vid, url, segments, 120.0, title=f"Video {vid}")
+
+
+def test_two_youtube_jobs_overlap_in_time(monkeypatch):
+    """Concurrency proof at the coroutine level: with the single-job
+    lock removed, two run_youtube_job coroutines gathered together
+    fetch their transcripts at the same time. (Two sequential
+    TestClient posts can never overlap — the test client runs each
+    request's background tasks before the next post returns — so the
+    overlap is proven here, where the lock used to serialize them.)
+
+    Before the lock removal the second job would wait for the first:
+    no overlap and ~4s total. After: overlap and ~2s total.
+    """
+    calls = []
+    monkeypatch.setattr(llm_client, "complete", make_fake_complete(calls))
+    timings = {}
+
+    def slow_fetch(url):
+        vid = url.rsplit("=", 1)[-1].rsplit("/", 1)[-1][:11]
+        timings[vid] = {"start": time.monotonic()}
+        time.sleep(2)  # blocking sleep in the worker thread
+        timings[vid]["end"] = time.monotonic()
+        segments = make_segments(n=30, step=4.0)
+        return make_result(vid, url, segments, 120.0, title=f"Video {vid}")
+
+    monkeypatch.setattr("app.youtube.fetch_transcript", slow_fetch)
+
+    from app import store
+
+    vid_a, vid_b = "aBcDeFgHiJ3", "aBcDeFgHiJ4"
+    job_a, job_b = f"ytjob_{vid_a}", f"ytjob_{vid_b}"
+    for job_id, vid in ((job_a, vid_a), (job_b, vid_b)):
+        store.create_run(
+            "youtube", f"https://youtu.be/{vid}",
+            input_summary=f"https://youtu.be/{vid}",
+            run_id=job_id, status="processing", stage="Queued", progress=0,
+        )
+        youtube.init_youtube_job(job_id)
+
+    started = time.monotonic()
+
+    async def _run_both():
+        await asyncio.gather(
+            youtube.run_youtube_job(job_a, f"https://youtu.be/{vid_a}", "short"),
+            youtube.run_youtube_job(job_b, f"https://youtu.be/{vid_b}", "short"),
+        )
+
+    asyncio.run(_run_both())
+    elapsed = time.monotonic() - started
+    # Both fetches overlapped (each slept 2s in its own thread).
+    assert timings[vid_b]["start"] < timings[vid_a]["end"]
+    assert timings[vid_a]["start"] < timings[vid_b]["end"]
+    # And the pair finished in ~2s, not ~4s.
+    assert elapsed < 3.5, f"jobs ran sequentially: {elapsed:.1f}s"
+    assert youtube.get_youtube_job(job_a)["status"] == "done"
+    assert youtube.get_youtube_job(job_b)["status"] == "done"
+    # Clean up.
+    client.delete(f"/api/documents/yt_{vid_a}")
+    client.delete(f"/api/documents/yt_{vid_b}")
 
 
 def test_post_and_poll_job(monkeypatch):

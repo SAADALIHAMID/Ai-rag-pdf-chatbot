@@ -391,6 +391,85 @@ export async function deleteChatSession(sessionId) {
 }
 
 /**
+ * Agent runs (History — multi-agent parallel sessions): every
+ * research run, YouTube summary job, CV analysis/match/rebuild and
+ * agent-chat answer is saved as a run. List them (optionally
+ * filtered by agent), reopen one with its full saved result, or
+ * delete it. Runs persist in Postgres when DATABASE_URL is set.
+ */
+export async function listRuns(agent = null) {
+  const params = agent ? `?agent=${encodeURIComponent(agent)}` : "";
+  const res = await fetch(`${API_BASE}/runs${params}`, {
+    headers: { ...getAuthHeaders() },
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Could not load history");
+  }
+  return await res.json();
+}
+
+export async function fetchRun(runId) {
+  const res = await fetch(`${API_BASE}/runs/${runId}`, {
+    headers: { ...getAuthHeaders() },
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Run not found");
+  }
+  return await res.json();
+}
+
+export async function deleteRun(runId) {
+  const res = await fetch(`${API_BASE}/runs/${runId}`, {
+    method: "DELETE",
+    headers: { ...getAuthHeaders() },
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Could not delete run");
+  }
+  return await res.json();
+}
+
+/**
+ * Background jobs (multi-agent parallel sessions): poll a running
+ * job — research or YouTube — for live status, stage, progress and
+ * steps; the full result arrives when it is done. A job id IS a run
+ * id, so the same id reopens the saved run afterwards.
+ */
+export async function fetchJob(jobId) {
+  const res = await fetch(`${API_BASE}/jobs/${jobId}`, {
+    headers: { ...getAuthHeaders() },
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Job not found");
+  }
+  return await res.json();
+}
+
+/**
+ * Start a research job in the background (202 + job id) instead of
+ * streaming SSE. Poll fetchJob until done, then reopen the run.
+ */
+export async function startResearchJob(query, context = null) {
+  const res = await fetch(`${API_BASE}/research`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ query, context, background: true }),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Research job failed to start");
+  }
+  return await res.json();
+}
+
+/**
  * Send a message in a session, streaming SSE events:
  * intent -> token (as the answer arrives) -> done. The server saves
  * the user message and the final assistant reply. Callbacks:
