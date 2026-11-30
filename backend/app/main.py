@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Optional, List
 from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sse_starlette.sse import EventSourceResponse
 
 from app.config import settings
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest
 from app.agents.researcher import run_research
 from app.agents.router import run_agent
 from app.youtube import (
@@ -43,9 +43,13 @@ from app.summarizer import (
 from app.parser import calculate_md5, parse_document
 from app.cv_analyzer import (
     analyze_cv_text,
-    delete_cached_cv_analysis,
+    delete_cv_artifacts,
     get_cached_cv_analysis,
+    get_cv_text,
+    store_cv_text,
 )
+from app.cv_jd_match import match_jd_against_cv
+from app.cv_rebuild import get_rebuilt_pdf, rebuild_cv
 from app.embeddings import embedding_engine
 from app.vectorstore import vector_store
 from app.hybrid_retriever import hybrid_retriever
@@ -566,6 +570,9 @@ async def analyze_cv(file: UploadFile = File(...)):
         )
 
     doc_id = f"cv_{uuid.uuid4().hex[:8]}"
+    # Store the parsed text: JD matching (5b) and the rebuild (5c)
+    # need it again without a re-upload.
+    store_cv_text(doc_id, cv_text)
     # The LLM call is synchronous; run it off the event loop like the
     # agent endpoint does (asyncio.to_thread).
     report = await asyncio.to_thread(
@@ -583,6 +590,83 @@ async def read_cv_analysis(doc_id: str):
         raise HTTPException(
             status_code=404, detail=f"No CV analysis found for {doc_id}."
         )
+
+
+@app.post("/api/cv/analyze/{doc_id}/match")
+async def match_cv_against_job(doc_id: str, request: CvMatchRequest):
+    """CV Analyzer (Phase 5b): match an analyzed CV against a job
+    description. Returns the match report (score, matched/missing
+    skills, keyword coverage, experience fit, suggestions). The report
+    is cached, so a repeat view does not re-run the LLM.
+    """
+    job_description = (request.job_description or "").strip()
+    if len(job_description) < 30:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Please paste a job description — at least a few lines "
+                "describing the role and its requirements."
+            ),
+        )
+    if len(job_description) > 15000:
+        raise HTTPException(
+            status_code=422,
+            detail="Job description is too long (max 15,000 characters).",
+        )
+    try:
+        cv_text = get_cv_text(doc_id)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No CV found for {doc_id}. Analyze a CV first.",
+        )
+    report = await asyncio.to_thread(
+        match_jd_against_cv, cv_text, job_description, doc_id
+    )
+    return report
+
+
+@app.post("/api/cv/analyze/{doc_id}/rebuild")
+async def rebuild_cv_pdf(doc_id: str):
+    """CV Analyzer (Phase 5c): rebuild the analyzed CV as a clean,
+    ATS-friendly PDF (Saad's revised-CV pattern) and download it.
+    The PDF is cached, so GET serves it again without rebuilding.
+    """
+    try:
+        cv_text = get_cv_text(doc_id)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No CV found for {doc_id}. Analyze a CV first.",
+        )
+    try:
+        pdf_bytes, filename, _structured = await asyncio.to_thread(
+            rebuild_cv, doc_id, cv_text
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/cv/analyze/{doc_id}/rebuild")
+async def download_rebuilt_cv(doc_id: str):
+    """Download a previously rebuilt CV PDF (see POST rebuild)."""
+    try:
+        pdf_bytes, filename = get_rebuilt_pdf(doc_id)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No rebuilt CV found for {doc_id}. Rebuild it first.",
+        )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.post("/api/research")
@@ -659,7 +743,7 @@ async def delete_document(doc_id: str):
         hybrid_retriever.update_bm25_index()
         delete_cached_summaries(doc_id)
         delete_transcript_cache(doc_id)
-        delete_cached_cv_analysis(doc_id)
+        delete_cv_artifacts(doc_id)
         return {"status": "success", "message": f"Document {doc_id} deleted."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

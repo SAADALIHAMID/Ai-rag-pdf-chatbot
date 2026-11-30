@@ -131,6 +131,10 @@ class AgentChatRequest(BaseModel):
     doc_id: Optional[str] = Field(None, description="Active document id, when the request is about a document")
 
 
+class CvMatchRequest(BaseModel):
+    job_description: str = Field(..., description="Full job posting text to match the CV against")
+
+
 class AgentStep(BaseModel):
     node: str
     message: str

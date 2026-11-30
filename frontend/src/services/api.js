@@ -181,6 +181,59 @@ export async function fetchCvAnalysis(docId) {
 }
 
 /**
+ * CV Analyzer (Phase 5b): match an analyzed CV against a job
+ * description. Returns the match report JSON.
+ */
+export async function matchCvAgainstJob(docId, jobDescription) {
+  const res = await fetch(`${API_BASE}/cv/analyze/${docId}/match`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ job_description: jobDescription }),
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Job matching failed");
+  }
+
+  return await res.json();
+}
+
+/**
+ * CV Analyzer (Phase 5c): rebuild the analyzed CV as a PDF.
+ * Returns { blob, filename }. Falls back to the cached rebuild
+ * (GET) when one already exists, so a repeat download does not
+ * re-run the rebuild.
+ */
+export async function downloadRebuiltCv(docId) {
+  const filenameFrom = (res) => {
+    const header = res.headers.get("Content-Disposition") || "";
+    const match = header.match(/filename="([^"]+)"/);
+    return match ? match[1] : "CV-Rebuilt.pdf";
+  };
+
+  const cached = await fetch(`${API_BASE}/cv/analyze/${docId}/rebuild`, {
+    headers: getAuthHeaders(),
+  });
+  if (cached.ok) {
+    return { blob: await cached.blob(), filename: filenameFrom(cached) };
+  }
+
+  const res = await fetch(`${API_BASE}/cv/analyze/${docId}/rebuild`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "CV rebuild failed");
+  }
+  return { blob: await res.blob(), filename: filenameFrom(res) };
+}
+
+/**
  * Web Research agent (Phase 3): stream live steps + final report via SSE.
  * Callbacks: onStep(stepText), onReport(report), onError(error).
  * Events from the backend: "step" | "report" | "done" | "error".
