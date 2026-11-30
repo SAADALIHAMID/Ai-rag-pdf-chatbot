@@ -10,17 +10,22 @@ import {
   TrendingUp,
   Award,
   Info,
+  Briefcase,
+  Download,
+  XCircle,
 } from 'lucide-react';
-import { analyzeCv } from '../services/api';
+import { analyzeCv, matchCvAgainstJob, downloadRebuiltCv } from '../services/api';
 
 /**
- * CVAnalyzerPanel — Phase 5a (analysis report only).
+ * CVAnalyzerPanel — Phase 5a (analysis report) + 5b (job match)
+ * + 5c (rebuilt CV download).
  *
  * Upload a CV PDF, get a professional report: an overall score ring,
  * category bars, the top 3 fixes up front, strengths with verbatim
  * evidence, and issues as cards with severity, quoted evidence and a
- * specific suggestion. Job-description matching is 5b; a rebuilt CV
- * document is 5c — neither is shown here.
+ * specific suggestion. After a report exists, paste a job description
+ * to match the CV against it, and download a rebuilt ATS-friendly
+ * PDF of the CV.
  */
 
 const CATEGORY_LABELS = {
@@ -107,6 +112,14 @@ export default function CVAnalyzerPanel() {
   const [errorMessage, setErrorMessage] = useState(null);
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef(null);
+  // Phase 5b: job-description match.
+  const [jobDescription, setJobDescription] = useState('');
+  const [matchStage, setMatchStage] = useState('idle'); // idle | matching | done | error
+  const [matchReport, setMatchReport] = useState(null);
+  const [matchError, setMatchError] = useState(null);
+  // Phase 5c: rebuilt CV download.
+  const [rebuildStage, setRebuildStage] = useState('idle'); // idle | rebuilding | done | error
+  const [rebuildError, setRebuildError] = useState(null);
 
   const pickFile = (picked) => {
     if (!picked) return;
@@ -132,6 +145,11 @@ export default function CVAnalyzerPanel() {
     try {
       const result = await analyzeCv(file);
       setReport(result);
+      setMatchReport(null);
+      setMatchStage('idle');
+      setJobDescription('');
+      setRebuildStage('idle');
+      setRebuildError(null);
       setStage('done');
     } catch (err) {
       setErrorMessage(err.message || 'CV analysis failed. Please try again.');
@@ -139,10 +157,56 @@ export default function CVAnalyzerPanel() {
     }
   };
 
+  const handleMatch = async () => {
+    if (!report?.doc_id || matchStage === 'matching') return;
+    if (jobDescription.trim().length < 30) {
+      setMatchError('Please paste a job description — at least a few lines about the role.');
+      setMatchStage('error');
+      return;
+    }
+    setMatchStage('matching');
+    setMatchError(null);
+    try {
+      const result = await matchCvAgainstJob(report.doc_id, jobDescription);
+      setMatchReport(result);
+      setMatchStage('done');
+    } catch (err) {
+      setMatchError(err.message || 'Job matching failed. Please try again.');
+      setMatchStage('error');
+    }
+  };
+
+  const handleDownloadRebuilt = async () => {
+    if (!report?.doc_id || rebuildStage === 'rebuilding') return;
+    setRebuildStage('rebuilding');
+    setRebuildError(null);
+    try {
+      const { blob, filename } = await downloadRebuiltCv(report.doc_id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setRebuildStage('done');
+    } catch (err) {
+      setRebuildError(err.message || 'CV rebuild failed. Please try again.');
+      setRebuildStage('error');
+    }
+  };
+
   const handleReset = () => {
     setFile(null);
     setReport(null);
     setStage('idle');
+    setMatchReport(null);
+    setMatchStage('idle');
+    setJobDescription('');
+    setMatchError(null);
+    setRebuildStage('idle');
+    setRebuildError(null);
     setErrorMessage(null);
     if (inputRef.current) inputRef.current.value = '';
   };
@@ -422,6 +486,154 @@ export default function CVAnalyzerPanel() {
               </div>
             </div>
           )}
+          {/* Phase 5b: job-description match */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex items-center gap-2">
+              <Briefcase className="h-4 w-4 text-slate-600" />
+              <h4 className="text-sm font-semibold text-slate-800">Match against a job</h4>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-slate-500">
+              Paste the job description and see how this CV fits — matched and missing skills,
+              keyword coverage, and whether your experience meets the minimum.
+            </p>
+            <textarea
+              value={jobDescription}
+              onChange={(e) => setJobDescription(e.target.value)}
+              placeholder="Paste the full job description here…"
+              rows={5}
+              className="mt-3 w-full resize-y rounded-xl border border-slate-300 px-3 py-2 text-xs leading-relaxed text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+            />
+            <button
+              onClick={handleMatch}
+              disabled={matchStage === 'matching' || jobDescription.trim().length < 30}
+              className="mt-2 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {matchStage === 'matching' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Target className="h-3.5 w-3.5" />
+              )}
+              {matchStage === 'matching' ? 'Matching…' : 'Match against this job'}
+            </button>
+            {matchStage === 'error' && matchError && (
+              <p className="mt-2 flex items-center gap-1.5 text-xs text-rose-600">
+                <AlertCircle className="h-3.5 w-3.5" />
+                {matchError}
+              </p>
+            )}
+            {matchStage === 'done' && matchReport && (
+              <div className="mt-4 flex flex-col gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-16 w-16 shrink-0 flex-col items-center justify-center rounded-full border-4 border-indigo-500">
+                    <span className="text-xl font-bold text-slate-800">{matchReport.match_score}</span>
+                    <span className="text-[9px] font-medium text-slate-500">match</span>
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold text-slate-800">
+                      {matchReport.role_title || 'This job'}
+                    </p>
+                    <p className="text-xs leading-relaxed text-slate-600">
+                      {matchReport.experience_fit?.detail}
+                      {matchReport.keyword_coverage_pct != null &&
+                        ` Keyword coverage: ${matchReport.keyword_coverage_pct}%.`}
+                    </p>
+                  </div>
+                </div>
+                {matchReport.must_have?.matched?.length > 0 && (
+                  <div>
+                    <p className="text-xs font-semibold text-slate-700">
+                      Matched must-haves ({matchReport.must_have.matched.length}/{matchReport.must_have.total})
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {matchReport.must_have.matched.map((item, i) => (
+                        <span
+                          key={i}
+                          title={item.evidence ? `${item.section}: ${item.evidence}` : item.section}
+                          className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-medium text-emerald-800"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          {item.skill}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {matchReport.must_have?.missing?.length > 0 && (
+                  <div>
+                    <p className="text-xs font-semibold text-slate-700">
+                      Missing must-haves ({matchReport.must_have.missing.length})
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {matchReport.must_have.missing.map((skill, i) => (
+                        <span
+                          key={i}
+                          className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-1 text-[11px] font-medium text-rose-800"
+                        >
+                          <XCircle className="h-3 w-3" />
+                          {skill}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {matchReport.nice_to_have?.total > 0 && (
+                  <p className="text-xs text-slate-600">
+                    Nice-to-haves: {matchReport.nice_to_have.matched.length} of{' '}
+                    {matchReport.nice_to_have.total} matched
+                    {matchReport.nice_to_have.missing.length > 0 &&
+                      ` — missing: ${matchReport.nice_to_have.missing.join(', ')}`}
+                  </p>
+                )}
+                {matchReport.suggestions?.length > 0 && (
+                  <div>
+                    <p className="text-xs font-semibold text-slate-700">What to do with this</p>
+                    <ul className="mt-1.5 flex flex-col gap-1.5">
+                      {matchReport.suggestions.slice(0, 6).map((s, i) => (
+                        <li key={i} className="text-xs leading-relaxed text-slate-600">
+                          <span className="font-semibold text-slate-700">{s.skill}: </span>
+                          {s.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Phase 5c: rebuilt CV download */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex items-center gap-2">
+              <FileText className="h-4 w-4 text-slate-600" />
+              <h4 className="text-sm font-semibold text-slate-800">Rebuilt CV (PDF)</h4>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-slate-500">
+              Download a clean, ATS-friendly rebuild of this CV in the same professional pattern —
+              same facts, reordered and tightened, with dates corrected. Nothing is invented.
+            </p>
+            <button
+              onClick={handleDownloadRebuilt}
+              disabled={rebuildStage === 'rebuilding'}
+              className="mt-3 inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {rebuildStage === 'rebuilding' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {rebuildStage === 'rebuilding'
+                ? 'Rebuilding…'
+                : rebuildStage === 'done'
+                  ? 'Download again'
+                  : 'Download rebuilt CV (PDF)'}
+            </button>
+            {rebuildStage === 'error' && rebuildError && (
+              <p className="mt-2 flex items-center gap-1.5 text-xs text-rose-600">
+                <AlertCircle className="h-3.5 w-3.5" />
+                {rebuildError}
+              </p>
+            )}
+          </div>
         </div>
       )}
     </div>

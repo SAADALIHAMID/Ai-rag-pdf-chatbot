@@ -31,8 +31,11 @@ retry), the report falls back to deterministic-only: overall_score
 and llm_score are null, llm_available is False, and a plain-English
 note says so. The measured checks are still returned.
 
-Scope: 5a is the analysis report. Job-description matching is 5b
-and a rebuilt CV document is 5c — neither lives here.
+Scope: 5a is the analysis report. Job-description matching (5b) lives
+in app/cv_jd_match.py and a rebuilt CV document (5c) in app/cv_rebuild.py.
+This module also hosts the helpers they share: wrapped-date-line
+joining (a date range split across lines must still parse), the stored
+CV text, and total-experience-months from the parsed date ranges.
 """
 import json
 import logging
@@ -205,13 +208,126 @@ def _month_index(year: int, month: int) -> int:
     return year * 12 + (month - 1)
 
 
+# ---------------------------------------------------------------------------
+# Wrapped date lines (5c fix for the 5a caveat)
+# ---------------------------------------------------------------------------
+#
+# PDF text extraction often splits one date range across lines. Two
+# shapes are seen in the wild:
+#   A. "Jan 2025 –" on one line, "Nov 2026" on the next (range
+#      separator at the end of the line).
+#   B. "Jan 2025" alone on a line, and "- Nov 2026" dangling much
+#      later (a right-aligned end date that extraction moved to the
+#      end of the section — Saad's own CV does exactly this).
+# Both must be rejoined before date ranges are parsed, or the end
+# date is lost and a later step assumes the role is still "Present".
+# A dangling end only ever attaches to the nearest preceding bare
+# month-year line that has no end yet, and only when the end is after
+# the start — anything else is left alone, never guessed.
+
+_RANGE_END_SEP_RE = re.compile(r"(?:–|—|-|to)\s*$", re.IGNORECASE)
+_BARE_MONTH_YEAR_RE = re.compile(
+    r"^(" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\s+(\d{4})$",
+    re.IGNORECASE,
+)
+_DANGLING_END_RE = re.compile(
+    r"^[-–—]\s*((?:"
+    + "|".join(sorted(_MONTHS, key=len, reverse=True))
+    + r")\s+\d{4}|(?:19|20)\d{2}|present|current|now|ongoing)\b",
+    re.IGNORECASE,
+)
+
+
+def _join_wrapped_date_lines(text: str) -> str:
+    """Rejoin date ranges split across lines (see above)."""
+    lines = [line for line in text.splitlines()]
+    # Pass A: a line ending in a range separator joins its next line.
+    merged: List[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        # Only a line that itself carries a date can be the first half
+        # of a wrapped range — a bullet ending in "to" must not join.
+        if (
+            _RANGE_END_SEP_RE.search(stripped)
+            and (_MONTH_YEAR_RE.search(stripped) or _YEAR_RE.search(stripped))
+            and i + 1 < len(lines)
+        ):
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines) and _MONTH_YEAR_RE.search(lines[j]) or (
+                j < len(lines) and _PRESENT_RE.search(lines[j])
+            ):
+                merged.append(f"{stripped} {lines[j].strip()}")
+                i = j + 1
+                continue
+        merged.append(line)
+        i += 1
+
+    # Pass B: a dangling end-date line ("- Nov 2026") attaches to the
+    # nearest preceding bare month-year line with no end yet.
+    out: List[str] = []
+    for line in merged:
+        stripped = line.strip()
+        dangling = _DANGLING_END_RE.match(stripped)
+        if dangling:
+            end_text = stripped.lstrip("-–—").strip()
+            end_idx = None
+            end_match = _MONTH_YEAR_RE.search(end_text)
+            if end_match:
+                end_idx = _month_index(
+                    int(end_match.group(2)), _MONTHS[end_match.group(1).lower()]
+                )
+            elif _PRESENT_RE.search(end_text):
+                today = date.today()
+                end_idx = _month_index(today.year, today.month)
+            if end_idx is not None:
+                for k in range(len(out) - 1, -1, -1):
+                    bare = _BARE_MONTH_YEAR_RE.match(out[k].strip())
+                    if bare:
+                        start_idx = _month_index(
+                            int(bare.group(2)), _MONTHS[bare.group(1).lower()]
+                        )
+                        if end_idx > start_idx:
+                            out[k] = f"{out[k].strip()} – {end_text}"
+                            break
+                else:
+                    out.append(line)
+                    continue
+                continue  # dangling line consumed into the start line
+        out.append(line)
+    return "\n".join(out)
+
+
+def total_experience_months(ranges: List[Tuple[int, int, str]]) -> float:
+    """Total months covered by (start, end) month ranges, unioned.
+
+    Overlapping roles count once (e.g. Jan 2025 appears in two roles);
+    a range covers end - start + 1 months. Returns years as a float
+    rounded to one decimal by the caller.
+    """
+    covered: set = set()
+    for start, end, _raw in ranges:
+        if end < start:
+            start, end = end, start
+        covered.update(range(start, end + 1))
+    return len(covered) / 12.0
+
+
 def _parse_date_ranges(experience_text: str) -> List[Tuple[int, int, str]]:
     """Extract (start, end, raw) month ranges from experience text.
 
     Handles "Jan 2025 – Nov 2026", "2023 - Present" and year-only
     ranges. End is the current month for Present/Current. Ranges are
     sorted by start date; unparseable lines are ignored (never guessed).
+    Wrapped date lines are rejoined first (see
+    _join_wrapped_date_lines), so a range split across lines still
+    parses — otherwise the end date is lost and the role looks
+    "Present".
     """
+    experience_text = _join_wrapped_date_lines(experience_text)
     ranges: List[Tuple[int, int, str]] = []
     today = date.today()
     now_idx = _month_index(today.year, today.month)
@@ -325,7 +441,10 @@ def deterministic_checks(
                     "before": nxt[2][:80],
                 }
             )
-        elif nxt[0] <= prev[1]:
+        elif nxt[0] < prev[1]:
+            # A new role starting in the same month the previous one
+            # ends is a normal handover, not an overlap — only a start
+            # strictly before the previous end counts as overlapping.
             overlaps.append({"first": prev[2][:80], "second": nxt[2][:80]})
     big_gap = any(g["months"] > 6 for g in gaps)
 
@@ -630,6 +749,64 @@ def delete_cached_cv_analysis(doc_id: str) -> None:
         pass
     except OSError:
         logger.warning("Could not delete cached CV analysis for %s", doc_id)
+
+
+# ---------------------------------------------------------------------------
+# Stored CV text + artifact cleanup (shared by 5b/5c)
+# ---------------------------------------------------------------------------
+#
+# The analysis report alone is not enough for JD matching or a
+# rebuild — both need the parsed CV text again. It is stored next to
+# the report when a CV is analyzed, so neither step needs a re-upload.
+
+
+def _cv_text_path(doc_id: str) -> Path:
+    safe_doc = re.sub(r"[^A-Za-z0-9_-]", "_", doc_id)
+    return settings.SUMMARY_CACHE_DIR / f"{safe_doc}_cv_text.txt"
+
+
+def _cv_match_path(doc_id: str) -> Path:
+    safe_doc = re.sub(r"[^A-Za-z0-9_-]", "_", doc_id)
+    return settings.SUMMARY_CACHE_DIR / f"{safe_doc}_cv_match.json"
+
+
+def _cv_rebuilt_path(doc_id: str) -> Path:
+    safe_doc = re.sub(r"[^A-Za-z0-9_-]", "_", doc_id)
+    return settings.SUMMARY_CACHE_DIR / f"{safe_doc}_cv_rebuilt.pdf"
+
+
+def store_cv_text(doc_id: str, text: str) -> None:
+    """Store the parsed CV text for later JD matching / rebuild."""
+    path = _cv_text_path(doc_id)
+    tmp_path = path.with_suffix(".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(text)
+    tmp_path.replace(path)
+
+
+def get_cv_text(doc_id: str) -> str:
+    """Return the stored CV text, or raise FileNotFoundError."""
+    path = _cv_text_path(doc_id)
+    if not path.exists():
+        raise FileNotFoundError(f"No CV text stored for {doc_id}")
+    return path.read_text(encoding="utf-8")
+
+
+def delete_cv_artifacts(doc_id: str) -> None:
+    """Remove every cached artifact for a CV (analysis, text, JD
+    match, rebuilt PDF). Used by the document DELETE endpoint."""
+    for path in (
+        _cache_path(doc_id),
+        _cv_text_path(doc_id),
+        _cv_match_path(doc_id),
+        _cv_rebuilt_path(doc_id),
+    ):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("Could not delete %s", path)
 
 
 # ---------------------------------------------------------------------------

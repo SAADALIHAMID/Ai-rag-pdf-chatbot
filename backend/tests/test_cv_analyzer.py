@@ -205,6 +205,45 @@ Developer | B Corp | Oct 2022 – Present
     assert checks["date_gaps"][0]["months"] == 9  # Jan–Sep 2022
 
 
+def test_same_month_handover_is_not_an_overlap():
+    """Back-to-back roles sharing one boundary month (left in Jan,
+    started the next job in Jan) are a normal handover, not an
+    overlap — Saad's own CV does exactly this (JTech ends Jan 2025,
+    Tkxel starts Jan 2025)."""
+    text = """Jane Doe
+jane@example.com
+
+Experience
+Developer | A Corp | May 2024 – Jan 2025
+- Built tools.
+
+Developer | B Corp | Jan 2025 – Nov 2026
+- Led a team.
+"""
+    sections = cv_analyzer._split_sections(text)
+    checks = cv_analyzer.deterministic_checks(text, sections, 1)["checks"]
+    assert checks["date_gaps"] == []
+    assert checks["date_overlaps"] == []
+
+
+def test_real_overlap_still_flagged():
+    """A role starting two months before the previous one ends IS an
+    overlap (the boundary-month exception only covers one month)."""
+    text = """Jane Doe
+jane@example.com
+
+Experience
+Developer | A Corp | May 2024 – Jan 2025
+- Built tools.
+
+Developer | B Corp | Nov 2024 – Nov 2026
+- Led a team.
+"""
+    sections = cv_analyzer._split_sections(text)
+    checks = cv_analyzer.deterministic_checks(text, sections, 1)["checks"]
+    assert len(checks["date_overlaps"]) == 1
+
+
 def test_prose_cv_bullet_stats_not_judged_on_one_line():
     """A CV written in prose (one wrapped date line looks like a
     bullet) must not score 0% action verbs or 100% quantified on
