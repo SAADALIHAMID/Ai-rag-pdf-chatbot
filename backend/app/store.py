@@ -1,0 +1,455 @@
+"""Persistence layer: chat sessions + CV artifacts.
+
+One store, two backends, chosen by ``DATABASE_URL``:
+
+- ``DATABASE_URL`` set (PostgreSQL — Supabase in production):
+  sessions, messages and CV artifacts live in Postgres and survive
+  redeploys. This is what permanently kills the "No CV found" bug
+  class: the CV text/report/PDF used to live in files on Render's
+  ephemeral disk, which a redeploy wipes.
+- ``DATABASE_URL`` unset: everything lives in memory, with a loud
+  warning at first use. History is lost on restart — the app never
+  silently pretends it persists.
+- Tests point ``DATABASE_URL`` at a SQLite file: the exact same
+  SQLAlchemy code path, no Postgres server needed locally. SQLite is
+  a test stand-in only — production is Postgres.
+
+SQLAlchemy is the only new dependency (``psycopg`` driver for
+Postgres). The pool is kept tiny (3 + 2 overflow) for the 512 MB
+Render free tier.
+"""
+import json
+import logging
+import os
+import threading
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import (
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    create_engine,
+    select,
+)
+from sqlalchemy.orm import declarative_base, sessionmaker
+
+logger = logging.getLogger(__name__)
+
+Base = declarative_base()
+
+_DEFAULT_TITLE = "New chat"
+_TITLE_MAX_CHARS = 40
+
+_lock = threading.RLock()
+_engine_cache: Dict[str, Any] = {"url": None, "engine": None, "session_factory": None}
+_memory_warned = False
+# Sentinel for upsert_cv_artifact: _UNSET = leave the field alone,
+# None = clear it, anything else = set it.
+_UNSET: Any = object()
+
+# In-memory fallback (no DATABASE_URL): {sessions: {id: dict},
+# messages: {session_id: [dict]}, cv: {doc_id: dict}}.
+_memory: Dict[str, Any] = {"sessions": {}, "messages": {}, "cv": {}}
+
+
+class ChatSession(Base):
+    __tablename__ = "chat_sessions"
+
+    id = Column(String, primary_key=True)
+    title = Column(String, nullable=False, default=_DEFAULT_TITLE)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(String, ForeignKey("chat_sessions.id"), nullable=False, index=True)
+    role = Column(String, nullable=False)  # "user" | "assistant"
+    content = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False)
+
+
+class CvArtifact(Base):
+    """One row per analyzed CV: parsed text, analysis report, rebuilt PDF.
+
+    Storing these in the database (instead of SUMMARY_CACHE_DIR files)
+    is what makes JD matching and the rebuilt-CV download survive a
+    Render redeploy.
+    """
+
+    __tablename__ = "cv_artifacts"
+
+    doc_id = Column(String, primary_key=True)
+    cv_text = Column(Text, nullable=True)
+    analysis_json = Column(Text, nullable=True)
+    rebuilt_pdf = Column(LargeBinary, nullable=True)
+    rebuilt_filename = Column(String, nullable=True)
+    updated_at = Column(DateTime, nullable=False)
+
+
+def _now() -> datetime:
+    """Naive UTC now — the same representation on Postgres and SQLite."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _database_url() -> str:
+    from app.config import settings
+
+    return (getattr(settings, "DATABASE_URL", "") or os.environ.get("DATABASE_URL", "") or "").strip()
+
+
+def _normalize_url(url: str) -> str:
+    """SQLAlchemy's ``postgresql://`` dialect defaults to psycopg2,
+    which is not installed. Supabase hands out ``postgresql://`` URLs,
+    so rewrite them to the psycopg (v3) driver explicitly."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+
+def db_enabled() -> bool:
+    """True when a real database is configured (Postgres or SQLite)."""
+    return bool(_database_url())
+
+
+def is_persistent() -> bool:
+    """True when chat history survives a restart (a database is set)."""
+    return db_enabled()
+
+
+def _get_session_factory():
+    """Lazily build the engine + tables for the current DATABASE_URL.
+
+    Returns None in memory mode. Rebuilds the engine if the URL
+    changed (tests switch between SQLite files).
+    """
+    global _memory_warned
+    url = _database_url()
+    if not url:
+        if not _memory_warned:
+            _memory_warned = True
+            logger.warning(
+                "DATABASE_URL is not set — chat sessions and CV "
+                "artifacts are kept in memory and will be lost on "
+                "restart. Set DATABASE_URL to a Postgres URL "
+                "(Supabase) to make history permanent."
+            )
+        return None
+    if _engine_cache["url"] != url:
+        norm = _normalize_url(url)
+        if norm.startswith("sqlite"):
+            engine = create_engine(
+                norm, connect_args={"check_same_thread": False}
+            )
+        else:
+            engine = create_engine(
+                norm, pool_size=3, max_overflow=2, pool_pre_ping=True
+            )
+        Base.metadata.create_all(engine)
+        _engine_cache["url"] = url
+        _engine_cache["engine"] = engine
+        _engine_cache["session_factory"] = sessionmaker(bind=engine)
+        logger.info("Persistence enabled via database (%s).", norm.split("://")[0])
+    return _engine_cache["session_factory"]
+
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return value.isoformat() + "Z" if value else None
+
+
+def _get(obj: Any, key: str) -> Any:
+    """Attribute-or-key access — the store works with ORM rows in DB
+    mode and plain dicts in memory mode."""
+    return obj[key] if isinstance(obj, dict) else getattr(obj, key)
+
+
+def _session_dict(row: Any, message_count: int = 0) -> Dict[str, Any]:
+    return {
+        "id": _get(row, "id"),
+        "title": _get(row, "title"),
+        "created_at": _iso(_get(row, "created_at")),
+        "updated_at": _iso(_get(row, "updated_at")),
+        "message_count": message_count,
+    }
+
+
+def _message_dict(row: Any) -> Dict[str, Any]:
+    return {
+        "id": _get(row, "id"),
+        "role": _get(row, "role"),
+        "content": _get(row, "content"),
+        "created_at": _iso(_get(row, "created_at")),
+    }
+
+
+def _title_from_message(content: str) -> str:
+    text = " ".join((content or "").split())
+    if len(text) <= _TITLE_MAX_CHARS:
+        return text or _DEFAULT_TITLE
+    cut = text[: _TITLE_MAX_CHARS + 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.strip() or _DEFAULT_TITLE
+
+
+# ---------------------------------------------------------------------------
+# Chat sessions
+# ---------------------------------------------------------------------------
+
+
+def create_session(title: Optional[str] = None) -> Dict[str, Any]:
+    """Create a session, return {id, title, created_at, updated_at}."""
+    session_id = uuid.uuid4().hex[:12]
+    now = _now()
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            _memory["sessions"][session_id] = {
+                "id": session_id,
+                "title": title or _DEFAULT_TITLE,
+                "created_at": now,
+                "updated_at": now,
+            }
+            _memory["messages"][session_id] = []
+            return _session_dict(
+                _memory["sessions"][session_id], 0
+            )
+    with _lock, factory() as db:
+        row = ChatSession(
+            id=session_id,
+            title=title or _DEFAULT_TITLE,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(row)
+        db.commit()
+        return _session_dict(row, 0)
+
+
+def list_sessions() -> List[Dict[str, Any]]:
+    """All sessions, most recently updated first, with message counts."""
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            rows = sorted(
+                _memory["sessions"].values(),
+                key=lambda s: s["updated_at"],
+                reverse=True,
+            )
+            return [
+                _session_dict(s, len(_memory["messages"].get(s["id"], [])))
+                for s in rows
+            ]
+    with factory() as db:
+        rows = (
+            db.execute(
+                select(ChatSession).order_by(ChatSession.updated_at.desc())
+            )
+            .scalars()
+            .all()
+        )
+        out = []
+        for row in rows:
+            count = db.execute(
+                select(ChatMessage).where(ChatMessage.session_id == row.id)
+            ).scalars()
+            out.append(_session_dict(row, len(list(count))))
+        return out
+
+
+def get_session(session_id: str) -> Optional[Dict[str, Any]]:
+    """One session with its full message history, or None."""
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            row = _memory["sessions"].get(session_id)
+            if row is None:
+                return None
+            data = _session_dict(row, len(_memory["messages"].get(session_id, [])))
+            data["messages"] = [
+                _message_dict(m) for m in _memory["messages"].get(session_id, [])
+            ]
+            return data
+    with factory() as db:
+        row = db.get(ChatSession, session_id)
+        if row is None:
+            return None
+        messages = (
+            db.execute(
+                select(ChatMessage)
+                .where(ChatMessage.session_id == session_id)
+                .order_by(ChatMessage.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        data = _session_dict(row, len(messages))
+        data["messages"] = [_message_dict(m) for m in messages]
+        return data
+
+
+def delete_session(session_id: str) -> bool:
+    """Delete a session and its messages. True if it existed."""
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            existed = session_id in _memory["sessions"]
+            _memory["sessions"].pop(session_id, None)
+            _memory["messages"].pop(session_id, None)
+            return existed
+    with _lock, factory() as db:
+        row = db.get(ChatSession, session_id)
+        if row is None:
+            return False
+        db.execute(
+            ChatMessage.__table__.delete().where(
+                ChatMessage.session_id == session_id
+            )
+        )
+        db.delete(row)
+        db.commit()
+        return True
+
+
+def add_message(session_id: str, role: str, content: str) -> Dict[str, Any]:
+    """Append a message; first user message auto-titles the session.
+
+    Raises KeyError when the session does not exist.
+    """
+    if role not in ("user", "assistant"):
+        raise ValueError("role must be 'user' or 'assistant'")
+    now = _now()
+    factory = _get_session_factory()
+    if factory is None:
+        with _lock:
+            row = _memory["sessions"].get(session_id)
+            if row is None:
+                raise KeyError(f"No chat session {session_id}")
+            messages = _memory["messages"].setdefault(session_id, [])
+            if (
+                role == "user"
+                and not messages
+                and row["title"] == _DEFAULT_TITLE
+            ):
+                row["title"] = _title_from_message(content)
+            row["updated_at"] = now
+            msg = {
+                "id": len(messages) + 1,
+                "role": role,
+                "content": content,
+                "created_at": now,
+            }
+            messages.append(msg)
+            return _message_dict(msg)
+    with _lock, factory() as db:
+        row = db.get(ChatSession, session_id)
+        if row is None:
+            raise KeyError(f"No chat session {session_id}")
+        first_user = (
+            role == "user"
+            and db.execute(
+                select(ChatMessage).where(ChatMessage.session_id == session_id)
+            ).first()
+            is None
+            and row.title == _DEFAULT_TITLE
+        )
+        if first_user:
+            row.title = _title_from_message(content)
+        row.updated_at = now
+        msg = ChatMessage(
+            session_id=session_id, role=role, content=content, created_at=now
+        )
+        db.add(msg)
+        db.commit()
+        db.refresh(msg)
+        return _message_dict(msg)
+
+
+# ---------------------------------------------------------------------------
+# CV artifacts (Postgres when DATABASE_URL is set, files otherwise —
+# the file path lives in cv_analyzer.py / cv_rebuild.py and is used
+# only when db_enabled() is False)
+# ---------------------------------------------------------------------------
+
+
+def upsert_cv_artifact(
+    doc_id: str,
+    cv_text: Any = _UNSET,
+    analysis: Any = _UNSET,
+    rebuilt_pdf: Any = _UNSET,
+    rebuilt_filename: Any = _UNSET,
+) -> None:
+    """Insert or update one CV artifact row (DB mode only).
+
+    A field left at _UNSET is untouched; an explicit None clears it
+    (used when only the analysis is deleted but the CV text stays).
+    """
+    factory = _get_session_factory()
+    if factory is None:
+        raise RuntimeError("upsert_cv_artifact needs DATABASE_URL set")
+    with _lock, factory() as db:
+        row = db.get(CvArtifact, doc_id)
+        if row is None:
+            row = CvArtifact(doc_id=doc_id, updated_at=_now())
+            db.add(row)
+        if cv_text is not _UNSET:
+            row.cv_text = cv_text
+        if analysis is not _UNSET:
+            row.analysis_json = (
+                json.dumps(analysis, ensure_ascii=False)
+                if analysis is not None
+                else None
+            )
+        if rebuilt_pdf is not _UNSET:
+            row.rebuilt_pdf = rebuilt_pdf
+        if rebuilt_filename is not _UNSET:
+            row.rebuilt_filename = rebuilt_filename
+        row.updated_at = _now()
+        db.commit()
+
+
+def get_cv_artifact(doc_id: str) -> Optional[Dict[str, Any]]:
+    """Return {cv_text, analysis, rebuilt_pdf, rebuilt_filename} or None."""
+    factory = _get_session_factory()
+    if factory is None:
+        return None
+    with factory() as db:
+        row = db.get(CvArtifact, doc_id)
+        if row is None:
+            return None
+        analysis = None
+        if row.analysis_json:
+            try:
+                analysis = json.loads(row.analysis_json)
+            except (json.JSONDecodeError, TypeError):
+                analysis = None
+        return {
+            "cv_text": row.cv_text,
+            "analysis": analysis,
+            "rebuilt_pdf": row.rebuilt_pdf,
+            "rebuilt_filename": row.rebuilt_filename,
+        }
+
+
+def delete_cv_artifact(doc_id: str) -> bool:
+    """Delete a CV artifact row. True if it existed."""
+    factory = _get_session_factory()
+    if factory is None:
+        return False
+    with _lock, factory() as db:
+        row = db.get(CvArtifact, doc_id)
+        if row is None:
+            return False
+        db.delete(row)
+        db.commit()
+        return True

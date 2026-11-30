@@ -335,6 +335,139 @@ export async function agentChat(message, docId) {
   return await res.json();
 }
 
+/**
+ * Chat sessions (general chat + saved sessions): every agent-mode
+ * conversation is a session with an id; reopening it restores the
+ * history. Sessions persist in Postgres when DATABASE_URL is set.
+ */
+export async function listChatSessions() {
+  const res = await fetch(`${API_BASE}/chat/sessions`, {
+    headers: { ...getAuthHeaders() },
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Could not load chat sessions");
+  }
+  return await res.json();
+}
+
+export async function createChatSession() {
+  const res = await fetch(`${API_BASE}/chat/sessions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Could not create chat session");
+  }
+  return await res.json();
+}
+
+export async function getChatSession(sessionId) {
+  const res = await fetch(`${API_BASE}/chat/sessions/${sessionId}`, {
+    headers: { ...getAuthHeaders() },
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Chat session not found");
+  }
+  return await res.json();
+}
+
+export async function deleteChatSession(sessionId) {
+  const res = await fetch(`${API_BASE}/chat/sessions/${sessionId}`, {
+    method: "DELETE",
+    headers: { ...getAuthHeaders() },
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Could not delete chat session");
+  }
+  return await res.json();
+}
+
+/**
+ * Send a message in a session, streaming SSE events:
+ * intent -> token (as the answer arrives) -> done. The server saves
+ * the user message and the final assistant reply. Callbacks:
+ * onIntent(intent), onToken(text), onDone({answer, intent}), onError(err).
+ * Mirrors streamResearch's parsing (same SSE shape, same error rules).
+ */
+export async function streamSessionMessage(sessionId, message, docId, callbacks = {}) {
+  const { onIntent, onToken, onDone, onError } = callbacks;
+  try {
+    const response = await fetch(`${API_BASE}/chat/sessions/${sessionId}/message`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ message, doc_id: docId || null }),
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.detail || "Chat request failed");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let currentEvent = null;
+    let doneFired = false;
+    let fullAnswer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (trimmed.startsWith("event:")) {
+          currentEvent = trimmed.replace("event:", "").trim();
+        } else if (trimmed.startsWith("data:")) {
+          const rawData = trimmed.replace("data:", "").trim();
+          try {
+            const data = JSON.parse(rawData);
+            if (currentEvent === "intent" && onIntent) onIntent(data.intent || "");
+            else if (currentEvent === "token" && onToken) {
+              fullAnswer += data.text || "";
+              onToken(data.text || "");
+            } else if (currentEvent === "done") {
+              doneFired = true;
+              if (onDone) onDone({ answer: data.answer || fullAnswer, intent: data.intent || "" });
+            } else if (currentEvent === "error") {
+              throw new Error(data.error || "Chat failed");
+            }
+          } catch (e) {
+            if (currentEvent === "error") throw e;
+            console.error("Session SSE parse error:", e, rawData);
+          }
+        }
+      }
+    }
+    if (!doneFired) {
+      if (onError)
+        onError(
+          new Error(
+            "The chat stream ended before the answer arrived. Please try again."
+          )
+        );
+    }
+  } catch (err) {
+    console.error("streamSessionMessage error:", err);
+    if (onError) onError(err);
+  }
+}
+
 export async function uploadDocument(file, onProgressUpdate) {
   const formData = new FormData();
   formData.append("file", file);

@@ -1,9 +1,11 @@
 from typing import List, Dict, Any, AsyncGenerator, Optional
 import os
 import json
+import queue
 import re
 import logging
 import asyncio
+import threading
 import time
 from groq import Groq
 from app.config import settings
@@ -214,6 +216,56 @@ class GroqLLMClient:
                 continue
             raise RuntimeError("Groq returned an empty response.")
         raise RuntimeError("Groq returned an empty response.")
+
+    async def stream_complete(
+        self,
+        messages: List[Dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.7,
+    ) -> AsyncGenerator[str, None]:
+        """Stream a completion token-by-token (general chat).
+
+        The Groq SDK stream is a synchronous iterator, so it runs in a
+        worker thread and hands chunks to this async generator through
+        a queue. Raises RuntimeError when no API key is configured;
+        a mid-stream provider error is re-raised to the caller (the
+        SSE endpoint turns it into a plain-English error event).
+        """
+        client = self.get_client()
+        if client is None:
+            raise RuntimeError(
+                "GROQ_API_KEY is not configured. Add it to the .env file."
+            )
+        chunk_queue: "queue.Queue[Any]" = queue.Queue()
+
+        def _worker():
+            try:
+                stream = _call_with_rate_limit_retry(
+                    lambda: client.chat.completions.create(
+                        messages=messages,
+                        model=settings.GROQ_MODEL,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        stream=True,
+                    )
+                )
+                for chunk in stream:
+                    content = chunk.choices[0].delta.content
+                    if content:
+                        chunk_queue.put(content)
+                chunk_queue.put(None)
+            except Exception as e:  # noqa: BLE001 - re-raised to the caller
+                chunk_queue.put(e)
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        while True:
+            item = await asyncio.to_thread(chunk_queue.get)
+            if item is None:
+                return
+            if isinstance(item, Exception):
+                raise item
+            yield item
 
     def complete_with_tools(
         self,

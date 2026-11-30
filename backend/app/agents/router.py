@@ -5,7 +5,7 @@ The user asks anything in plain words; the LangGraph decides what runs:
   START -> router -> one agent node -> fact_checker -> synthesizer -> END
 
   router:      LLM classification (qa / summary / youtube / research /
-               compare), with plain heuristics as a fallback when the
+               compare / general_chat), with plain heuristics as a fallback when the
                classification call fails or the JSON is malformed.
   qa_agent:    the existing RAG pipeline (hybrid_retriever + reranker +
                strict guardrail prompt) — answers from uploaded documents.
@@ -14,8 +14,13 @@ The user asks anything in plain words; the LangGraph decides what runs:
   research_agent: Phase 3 researcher (live web research + report).
   compare_agent: Phase 1 summaries of two documents, then an LLM
                comparison (differences + similarities).
+  general_chat_agent: direct conversational answer (general knowledge,
+               small talk, questions about the assistant itself) — no
+               research report template, no fact-checker; web search
+               only when the question needs fresh information.
   fact_checker: verifies the draft against the retrieved evidence and
                removes unsupported claims (see agents/factcheck.py).
+               Skipped for general chat.
   synthesizer:  final answer + citation list.
 
 ``run_agent(question, doc_ids=None)`` is the single entry point the API
@@ -32,6 +37,7 @@ from typing import Any, Dict, List, Optional
 from langgraph.graph import END, START, StateGraph
 
 from app.agents.factcheck import fact_check
+from app.agents.general_chat import run_general_chat
 from app.agents.researcher import report_to_markdown, run_research
 from app.agents.state import AgentState
 from app.config import settings
@@ -50,12 +56,12 @@ from app.youtube import (
 
 logger = logging.getLogger(__name__)
 
-INTENTS = ("qa", "summary", "youtube", "research", "compare")
+INTENTS = ("qa", "summary", "youtube", "research", "compare", "general_chat")
 
 ROUTER_SYSTEM_PROMPT = (
     "You route a user's message to exactly one specialist agent. Reply "
     "with JSON only: {\"intent\": \"<one of qa, summary, youtube, "
-    "research, compare>\", \"youtube_url\": \"<url or null>\"}. No other "
+    "research, compare, general_chat>\", \"youtube_url\": \"<url or null>\"}. No other "
     "text.\n\n"
     "Intents:\n"
     "- qa: a question about an uploaded document (facts, numbers, rules, "
@@ -66,10 +72,17 @@ ROUTER_SYSTEM_PROMPT = (
     "- research: the user wants fresh facts from the live web (a company, "
     "restaurant, product, person, or current information not in a document).\n"
     "- compare: the user wants two documents compared ('compare', "
-    "'difference between', 'versus', 'vs').\n\n"
+    "'difference between', 'versus', 'vs').\n"
+    "- general_chat: a general question or chat that is NOT about an "
+    "uploaded document, a summary, a YouTube video, or fresh web facts "
+    "— greetings, small talk, questions about the assistant itself "
+    "('how many agents do you have', 'what can you do'), explanations, "
+    "opinions, or general knowledge the model already knows.\n\n"
     "A YouTube link always wins: if the message has one, intent is "
     "youtube and youtube_url is that link. A summary request about a "
-    "document is 'summary', not 'qa'."
+    "document is 'summary', not 'qa'. A question the model can answer "
+    "from its own knowledge is 'general_chat', not 'research' — "
+    "research is only for fresh facts from the live web."
 )
 
 _YOUTUBE_URL_RE = re.compile(
@@ -101,6 +114,23 @@ def _find_youtube_url(text: str) -> Optional[str]:
     return match.group(0) if match else None
 
 
+# Questions about the assistant itself — these are general chat, never
+# a research report ("how many agents do u have" used to come back as
+# a restaurant/business report with every section "Not found").
+_META_PATTERNS = (
+    "how many agent",
+    "what agent",
+    "which agent",
+    "who are you",
+    "what can you do",
+    "what are you",
+    "your name",
+    "how do you work",
+    "how does this work",
+    "tell me about yourself",
+)
+
+
 def _heuristic_intent(question: str, has_docs: bool) -> str:
     """Plain fallback when the LLM classification fails."""
     text = (question or "").lower()
@@ -122,6 +152,8 @@ def _heuristic_intent(question: str, has_docs: bool) -> str:
         )
     ):
         return "research"
+    if any(pattern in text for pattern in _META_PATTERNS):
+        return "general_chat"
     if has_docs:
         return "qa"
     return "research"
@@ -176,6 +208,7 @@ def router_node(state: AgentState) -> Dict[str, Any]:
         "youtube": "YouTube summary",
         "research": "web research",
         "compare": "document comparison",
+        "general_chat": "general chat",
     }.get(intent, intent)
     return {
         "intent": intent,
@@ -355,6 +388,58 @@ def research_node(state: AgentState) -> Dict[str, Any]:
     }
 
 
+def general_chat_node(state: AgentState) -> Dict[str, Any]:
+    """Direct conversational answer — no research report template.
+
+    Goes straight to the synthesizer (no fact-checker: there are no
+    document claims to verify; a web search, when used, is passed as
+    sources). A missing GROQ key (RuntimeError) propagates so the API
+    can answer 503, like the other agents.
+    """
+    question = state.get("question", "")
+    history = state.get("history") or []
+    try:
+        result = run_general_chat(question, history)
+    except RuntimeError:
+        raise
+    except Exception as e:
+        logger.error(f"General chat failed: {e}", exc_info=True)
+        result = {
+            "answer": "Sorry, I couldn't answer that just now. Please try again.",
+            "searched": False,
+            "web_results": [],
+        }
+    web_results = [
+        {"title": r.get("title", ""), "link": r.get("link", ""), "text": r.get("snippet", "")}
+        for r in (result.get("web_results") or [])
+    ]
+    report = (
+        {"sources": [{"title": r["title"], "link": r["link"]} for r in web_results]}
+        if web_results
+        else None
+    )
+    return {
+        "draft": result["answer"],
+        "web_results": web_results,
+        "report": report,
+        "verification": {
+            "checked": 0,
+            "supported": 0,
+            "removed": 0,
+            "status": "general chat — no document claims to verify",
+            "notes": [],
+        },
+        "steps": [
+            _step(
+                "general_chat_agent",
+                "Answered directly."
+                if not result.get("searched")
+                else "Answered directly (with a live web search).",
+            )
+        ],
+    }
+
+
 def compare_node(state: AgentState) -> Dict[str, Any]:
     doc_ids = list(state.get("doc_ids") or [])
     if len(doc_ids) < 2:
@@ -494,6 +579,7 @@ def build_graph():
     graph.add_node("youtube_agent", youtube_node)
     graph.add_node("research_agent", research_node)
     graph.add_node("compare_agent", compare_node)
+    graph.add_node("general_chat_agent", general_chat_node)
     graph.add_node("fact_checker", factcheck_node)
     graph.add_node("synthesizer", synthesizer_node)
     graph.add_edge(START, "router")
@@ -506,6 +592,7 @@ def build_graph():
             "youtube": "youtube_agent",
             "research": "research_agent",
             "compare": "compare_agent",
+            "general_chat": "general_chat_agent",
         },
     )
     for agent in (
@@ -516,6 +603,9 @@ def build_graph():
         "compare_agent",
     ):
         graph.add_edge(agent, "fact_checker")
+    # General chat skips the fact-checker (no document claims to
+    # verify) and goes straight to the synthesizer.
+    graph.add_edge("general_chat_agent", "synthesizer")
     graph.add_edge("fact_checker", "synthesizer")
     graph.add_edge("synthesizer", END)
     return graph.compile()
@@ -524,11 +614,17 @@ def build_graph():
 _graph = build_graph()
 
 
-def run_agent(question: str, doc_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+def run_agent(
+    question: str,
+    doc_ids: Optional[List[str]] = None,
+    history: Optional[List[Dict[str, str]]] = None,
+) -> Dict[str, Any]:
     """Run the unified agent on ``question``.
 
     Returns {answer, intent, steps, sources, verification}.
     Greetings are answered directly without the graph.
+    ``history`` is the current chat session's messages ({role,
+    content}); only the general-chat node uses it.
     """
     question = (question or "").strip()
     if not question:
@@ -555,6 +651,7 @@ def run_agent(question: str, doc_ids: Optional[List[str]] = None) -> Dict[str, A
     initial: AgentState = {
         "question": question,
         "doc_ids": list(doc_ids or []),
+        "history": list(history or []),
         "chunks": [],
         "web_results": [],
         "steps": [],

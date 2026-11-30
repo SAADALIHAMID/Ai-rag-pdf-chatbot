@@ -24,3 +24,9 @@ tavily-python>=0.5.0
 langgraph>=1.0.0
 langchain-core>=1.0.0
 yt-dlp>=2024.1.1
+# Chat sessions + CV artifacts (general chat): SQLAlchemy store with a
+# psycopg (v3) driver for Postgres (Supabase). SQLAlchemy is also what
+# the tests use against SQLite — same code path, no Postgres needed
+# locally. Pool is tiny on purpose (see app/store.py).
+sqlalchemy>=2.0.0
+psycopg[binary]>=3.1.0

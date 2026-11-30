@@ -39,5 +39,9 @@ class AgentState(TypedDict, total=False):
     # Final answer + citation list, written by the synthesizer.
     answer: str
     sources: Annotated[List[Dict[str, Any]], operator.add]
+    # Chat history of the current session ({role, content} dicts) —
+    # the general-chat node uses it so the assistant remembers the
+    # conversation; document agents ignore it.
+    history: List[Dict[str, str]]
     # Human-readable step timeline: [{node, message}].
     steps: Annotated[List[Dict[str, str]], operator.add]
