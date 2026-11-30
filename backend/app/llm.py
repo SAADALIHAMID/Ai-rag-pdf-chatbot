@@ -1,6 +1,7 @@
 from typing import List, Dict, Any, AsyncGenerator, Optional
 import os
 import json
+import re
 import logging
 import asyncio
 import time
@@ -29,6 +30,86 @@ def _retry_after_seconds(error: Exception) -> float:
         except ValueError:
             pass
     return 8.0
+
+
+def is_tool_call_json_error(error: Exception) -> bool:
+    """True when Groq rejected a tool call because the model emitted
+    arguments that are not valid JSON (HTTP 400, 'Failed to parse tool
+    call arguments as JSON'). The call itself never returns, so the
+    fix is to retry with a hint — not to repair a response we have.
+    Used by the researcher as well as complete_with_tools.
+    """
+    status = getattr(error, "status_code", None)
+    if status == 429:
+        return False
+    text = str(error).lower()
+    if "tool call" not in text:
+        return False
+    if "json" not in text and "parse" not in text:
+        return False
+    return status in (None, 400) or "400" in text
+
+
+# Hint appended and the call retried once when Groq rejects a tool call
+# for invalid JSON arguments.
+TOOL_CALL_JSON_HINT = (
+    "Your previous tool call failed because its arguments were not "
+    "valid JSON. When you call a tool, emit the arguments as strict "
+    "valid JSON only: double quotes, no backslash-escaped quotes around "
+    "string values, no markdown fences."
+)
+
+
+def parse_tool_call_arguments(raw: Any) -> Dict[str, Any]:
+    """Parse a tool-call ``arguments`` value into a dict.
+
+    Groq returns the arguments as a JSON string; the model sometimes
+    emits almost-JSON (markdown fences, a ``\\"`` quote where a string
+    should open or close, trailing text). Strict parsing first, then a
+    small repair pipeline; {} when nothing parses.
+    """
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    text = str(raw).strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    text = text.strip()
+    for candidate in _tool_argument_candidates(text):
+        try:
+            parsed = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return {}
+
+
+def _tool_argument_candidates(text: str):
+    """Candidate strings for parsing tool-call arguments, best first."""
+    yield text
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        yield text[start : end + 1]
+    # The 30 Nov screenshot bug: the model emits \" where a string
+    # should open or close, e.g. {"query": \"popular restaurant
+    # websites\"}. Repair only those boundary quotes; a \" inside a
+    # real string value is valid JSON and is left alone by the attempts
+    # above.
+    fixed = re.sub(r'([:{,\[]\s*)\\"', r'\1"', text)
+    fixed = re.sub(r'\\"(?=\s*[,}\]])', '"', fixed)
+    if fixed != text:
+        yield fixed
+        start, end = fixed.find("{"), fixed.rfind("}")
+        if start != -1 and end > start:
+            yield fixed[start : end + 1]
+    # Last resort: unescape every \". This can break a legitimately
+    # escaped quote inside a value, but plain json.loads already failed
+    # on this input, so it is salvage, not a first try.
+    blunt = text.replace('\\"', '"')
+    if blunt != text:
+        yield blunt
 
 
 def _call_with_rate_limit_retry(call):
@@ -144,11 +225,15 @@ class GroqLLMClient:
         """One Groq chat call with OpenAI-compatible tool calling.
 
         Returns {"content": str, "tool_calls": [{id, name, arguments}]}.
-        ``arguments`` is already parsed to a dict ({} on parse failure).
-        Raises RuntimeError when no API key is configured or the model
-        returns neither content nor tool calls. Mirrors complete()'s
-        retry: an empty content-only reply with finish_reason "length"
-        is retried once with double the budget.
+        ``arguments`` is parsed with parse_tool_call_arguments() (repair
+        pipeline, {} on failure). Raises RuntimeError when no API key is
+        configured or the model returns neither content nor tool calls.
+        Mirrors complete()'s retry: an empty content-only reply with
+        finish_reason "length" is retried once with double the budget.
+        Additionally, when Groq rejects a tool call because the model's
+        arguments are not valid JSON (HTTP 400), the call is retried once
+        with a strict-JSON hint — the 400 happens server-side, so no
+        response exists to repair.
         """
         client = self.get_client()
         if client is None:
@@ -156,29 +241,40 @@ class GroqLLMClient:
                 "GROQ_API_KEY is not configured. Add it to the .env file."
             )
         budget = max_tokens
-        for _attempt in range(2):
-            chat_completion = _call_with_rate_limit_retry(
-                lambda: client.chat.completions.create(
-                    messages=messages,
-                    model=settings.GROQ_MODEL,
-                    temperature=temperature,
-                    max_tokens=budget,
-                    tools=tools,
-                    tool_choice="auto",
-                    stream=False,
+        call_messages = list(messages)
+        json_retried = False
+        length_retried = False
+        while True:
+            try:
+                chat_completion = _call_with_rate_limit_retry(
+                    lambda: client.chat.completions.create(
+                        messages=call_messages,
+                        model=settings.GROQ_MODEL,
+                        temperature=temperature,
+                        max_tokens=budget,
+                        tools=tools,
+                        tool_choice="auto",
+                        stream=False,
+                    )
                 )
-            )
+            except Exception as e:
+                if is_tool_call_json_error(e) and not json_retried:
+                    json_retried = True
+                    logger.warning(
+                        "Groq rejected a tool call (invalid JSON "
+                        "arguments); retrying once with a strict-JSON hint."
+                    )
+                    call_messages = list(messages) + [
+                        {"role": "user", "content": TOOL_CALL_JSON_HINT}
+                    ]
+                    continue
+                raise
             choice = chat_completion.choices[0]
             message = choice.message
             content = (message.content or "").strip()
             tool_calls = []
             for call in getattr(message, "tool_calls", None) or []:
-                try:
-                    arguments = json.loads(call.function.arguments or "{}")
-                except (json.JSONDecodeError, TypeError):
-                    arguments = {}
-                if not isinstance(arguments, dict):
-                    arguments = {}
+                arguments = parse_tool_call_arguments(call.function.arguments)
                 tool_calls.append(
                     {
                         "id": call.id,
@@ -188,7 +284,7 @@ class GroqLLMClient:
                 )
             if content or tool_calls:
                 return {"content": content, "tool_calls": tool_calls}
-            if choice.finish_reason == "length" and budget < 8192:
+            if choice.finish_reason == "length" and budget < 8192 and not length_retried:
                 logger.warning(
                     "Groq tool call returned empty (finish=length, budget=%s); "
                     "retrying with %s",
@@ -196,6 +292,7 @@ class GroqLLMClient:
                     budget * 2,
                 )
                 budget *= 2
+                length_retried = True
                 continue
             raise RuntimeError("Groq returned an empty response.")
         raise RuntimeError("Groq returned an empty response.")
