@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import Header from './components/Header';
 import FileUploader from './components/FileUploader';
-import YouTubeSummarizer from './components/YouTubeSummarizer';
 import ResearchPanel from './components/ResearchPanel';
 import CVAnalyzerPanel from './components/CVAnalyzerPanel';
 import ChatSessionsPanel from './components/ChatSessionsPanel';
@@ -30,10 +29,10 @@ export default function App() {
   });
   // Document whose summary panel is open (null = closed).
   const [summaryDoc, setSummaryDoc] = useState(null);
-  // Sidebar tab: uploaded documents, the YouTube summarizer (Phase 2),
-  // the web research agent (Phase 3), the CV Analyzer (Phase 5a), saved
-  // chat sessions (general chat + sessions), or the saved history of
-  // every agent run (multi-agent parallel sessions).
+  // Sidebar tab: uploaded documents, the web research agent (Phase 3),
+  // the CV Analyzer (Phase 5a), saved chat sessions (general chat +
+  // sessions), or the saved history of every agent run (multi-agent
+  // parallel sessions).
   const [sidebarTab, setSidebarTab] = useState('documents');
   // Saved chat sessions: the list, which one is open, and whether the
   // list is still loading. ChatWindow owns the open session's messages;
@@ -114,16 +113,6 @@ export default function App() {
     }
   };
 
-  // A YouTube video finished indexing — refresh the list and make it the
-  // active document so the chat can answer questions about the video.
-  const handleYoutubeReady = async (docId) => {
-    const docsResp = await fetchDocuments();
-    setDocuments(docsResp.documents || []);
-    if (docId) {
-      setActiveDoc(docId);
-    }
-  };
-
   const handleOpenCitations = (sources, retrievalTime) => {
     setCitationModal({
       isOpen: true,
@@ -185,11 +174,10 @@ export default function App() {
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
-          {/* Sidebar tab switcher: Documents | YouTube | Research | CV Analyzer | Chats | History */}
+          {/* Sidebar tab switcher: Documents | Research | CV Analyzer | Chats | History */}
           <div className="flex rounded-xl bg-slate-200/70 p-1 shrink-0" role="tablist" aria-label="Sidebar">
             {[
               { id: 'documents', label: 'Documents' },
-              { id: 'youtube', label: 'YouTube' },
               { id: 'research', label: 'Research' },
               { id: 'cv', label: 'CV Analyzer' },
               { id: 'chats', label: 'Chats' },
@@ -212,12 +200,7 @@ export default function App() {
             ))}
           </div>
 
-          {sidebarTab === 'youtube' ? (
-            <YouTubeSummarizer
-              onSummarize={setSummaryDoc}
-              onVideoReady={handleYoutubeReady}
-            />
-          ) : sidebarTab === 'research' ? (
+          {sidebarTab === 'research' ? (
             <ResearchPanel />
           ) : sidebarTab === 'cv' ? (
             <CVAnalyzerPanel />

@@ -98,54 +98,6 @@ export async function deleteDocument(docId) {
 }
 
 /**
- * YouTube summarizer (Phase 2): start an async summary job for a video.
- * Returns { job_id, status } — poll fetchYoutubeJob until done/error.
- */
-export async function requestYoutubeSummary(url, detail = "short") {
-  const res = await fetch(`${API_BASE}/youtube/summary`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getAuthHeaders(),
-    },
-    body: JSON.stringify({ url, detail }),
-  });
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.detail || "YouTube summary request failed");
-  }
-
-  return await res.json();
-}
-
-export async function fetchYoutubeJob(jobId) {
-  const res = await fetch(`${API_BASE}/youtube/summary/${jobId}`, {
-    headers: getAuthHeaders(),
-  });
-
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.detail || "Failed to fetch YouTube job");
-  }
-
-  return await res.json();
-}
-
-export async function fetchYoutubeUsage() {
-  try {
-    const res = await fetch(`${API_BASE}/youtube/usage`, {
-      headers: getAuthHeaders(),
-    });
-    if (!res.ok) throw new Error("Failed to fetch YouTube usage");
-    return await res.json();
-  } catch (err) {
-    console.error("fetchYoutubeUsage error:", err);
-    return null;
-  }
-}
-
-/**
  * CV Analyzer (Phase 5a): upload a CV PDF, get the structured report.
  * Returns the report JSON plus doc_id; the report is cached server-side.
  */
@@ -392,7 +344,7 @@ export async function deleteChatSession(sessionId) {
 
 /**
  * Agent runs (History — multi-agent parallel sessions): every
- * research run, YouTube summary job, CV analysis/match/rebuild and
+ * research run, CV analysis/match/rebuild and
  * agent-chat answer is saved as a run. List them (optionally
  * filtered by agent), reopen one with its full saved result, or
  * delete it. Runs persist in Postgres when DATABASE_URL is set.
@@ -434,7 +386,7 @@ export async function deleteRun(runId) {
 
 /**
  * Background jobs (multi-agent parallel sessions): poll a running
- * job — research or YouTube — for live status, stage, progress and
+ * job — research — for live status, stage, progress and
  * steps; the full result arrives when it is done. A job id IS a run
  * id, so the same id reopens the saved run afterwards.
  */
@@ -709,9 +661,8 @@ export async function streamQuery(query, docId, arg3, arg4, arg5, arg6, arg7) {
             if (currentEvent === "sources" && onSources) {
               onSources(data.sources, data.retrieval_time);
             } else if (currentEvent === "status" && onStatus) {
-              // Lazy indexing: first chat on a summarized video — the
-              // server is embedding the transcript (one-time wait).
-              onStatus(data.message || "Preparing this video for chat…");
+              // Server status update while the answer is being prepared.
+              onStatus(data.message || "Preparing your answer…");
             } else if (currentEvent === "token" && onToken) {
               onToken(data.token);
             } else if (currentEvent === "done") {

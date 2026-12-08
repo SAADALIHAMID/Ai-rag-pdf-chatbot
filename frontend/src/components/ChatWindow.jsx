@@ -61,7 +61,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
   const [inputQuery, setInputQuery] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   // Agent mode (Phase 4): one main agent routes the question to the
-  // right specialist (document Q&A, summary, YouTube, web research,
+  // right specialist (document Q&A, summary, web research,
   // compare) and fact-checks the answer before replying.
   const [agentMode, setAgentMode] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -265,7 +265,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
         // Agent-mode chats run in a saved session: create one on the
         // first message, then stream the answer token by token. The
         // server routes every question (general chat, documents,
-        // YouTube, research, compare) and saves both messages.
+        // research, compare) and saves both messages.
         let sid = sessionId;
         if (!sid) {
           try {
@@ -401,9 +401,8 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
           }
         },
         undefined,
-        // Lazy indexing status: first chat on a summarized video — the
-        // server is embedding the transcript (one-time wait). Shown in
-        // place of the generic "Retrieving…" line (see MessageItem).
+        // Server status update while the answer is being prepared.
+        // Shown in place of the generic "Retrieving…" line (see MessageItem).
         (message) => {
           setMessages((prev) =>
             prev.map((msg) =>
@@ -610,7 +609,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
               value={inputQuery}
               onChange={(e) => setInputQuery(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={isListening ? "Listening... speak now" : agentMode ? "Ask anything — documents, summaries, YouTube, web research…" : `Ask any question about ${activeDocName}...`}
+              placeholder={isListening ? "Listening... speak now" : agentMode ? "Ask anything — documents, summaries, web research…" : `Ask any question about ${activeDocName}...`}
               aria-label={agentMode ? 'Ask the main agent anything' : `Ask any question about ${activeDocName}`}
               disabled={isStreaming}
               className="w-full bg-transparent text-slate-800 placeholder-slate-400 text-xs sm:text-sm pl-4 pr-24 py-3.5 focus:outline-none resize-none max-h-32"

@@ -1,13 +1,11 @@
 """Tests for multi-agent parallel sessions + background jobs.
 
-What is under test: every agent run is saved (research, YouTube,
+What is under test: every agent run is saved (research,
 CV analysis/match, agent chat); runs list/reopen/delete round-trip;
 research runs in the background (202 + poll-to-done) and two jobs
-overlap in time; the YouTube single-job lock is gone (see
-test_youtube.py for the YouTube overlap proof); everything falls
-back to memory when DATABASE_URL is unset. The LLM, the web search
-and the transcript fetch are all mocked — no real network and no
-real Groq calls. SQLite stands in for Postgres in DB-mode tests.
+overlap in time; everything falls back to memory when DATABASE_URL
+is unset. The LLM and the web search are mocked — no real network
+and no real Groq calls. SQLite stands in for Postgres in DB-mode tests.
 Run:  .venv/bin/python -m pytest tests/test_multi_agent.py -v
 """
 import asyncio
@@ -72,7 +70,7 @@ def test_runs_memory_fallback():
     assert got["progress"] == 100
     assert any(r["id"] == run["id"] for r in store.list_runs())
     assert any(r["id"] == run["id"] for r in store.list_runs(agent="research"))
-    assert not any(r["id"] == run["id"] for r in store.list_runs(agent="youtube"))
+    assert not any(r["id"] == run["id"] for r in store.list_runs(agent="cv"))
     assert store.delete_run(run["id"]) is True
     assert store.get_run(run["id"]) is None
     assert store.delete_run(run["id"]) is False
@@ -111,7 +109,7 @@ def test_runs_api_crud(monkeypatch, tmp_path):
     listed = client.get("/api/runs")
     assert listed.status_code == 200
     assert any(r["id"] == run["id"] for r in listed.json())
-    filtered = client.get("/api/runs", params={"agent": "youtube"})
+    filtered = client.get("/api/runs", params={"agent": "cv"})
     assert filtered.status_code == 200
     assert not any(r["id"] == run["id"] for r in filtered.json())
     got = client.get(f"/api/runs/{run['id']}")

@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   History,
   Globe,
-  Youtube,
   FileText,
   MessageSquare,
   Trash2,
@@ -18,7 +17,7 @@ import { listRuns, fetchRun, deleteRun, fetchJob } from '../services/api';
 /**
  * History — multi-agent parallel sessions.
  *
- * Every agent run is saved: web research, YouTube summaries, CV
+ * Every agent run is saved: web research, CV
  * analysis / JD match / rebuilds, and agent-chat answers. The list
  * shows each run's agent, status and one-line summary; clicking one
  * reopens its full saved result without re-running the agent.
@@ -30,14 +29,12 @@ import { listRuns, fetchRun, deleteRun, fetchJob } from '../services/api';
 const AGENT_FILTERS = [
   { id: null, label: 'All' },
   { id: 'research', label: 'Research' },
-  { id: 'youtube', label: 'YouTube' },
   { id: 'cv', label: 'CV' },
   { id: 'general_chat', label: 'Chat' },
 ];
 
 const AGENT_META = {
   research: { label: 'Research', Icon: Globe, color: 'text-indigo-600 bg-indigo-50' },
-  youtube: { label: 'YouTube', Icon: Youtube, color: 'text-rose-600 bg-rose-50' },
   cv: { label: 'CV', Icon: FileText, color: 'text-emerald-600 bg-emerald-50' },
   general_chat: { label: 'Chat', Icon: MessageSquare, color: 'text-violet-600 bg-violet-50' },
 };
@@ -130,34 +127,6 @@ function RunResult({ run }) {
               </a>
             ))}
           </div>
-        )}
-      </div>
-    );
-  }
-  if (run.agent === 'youtube') {
-    const summary = result.summary || {};
-    return (
-      <div className="flex flex-col gap-2">
-        {summary.tldr && (
-          <p className="text-xs text-slate-700 leading-relaxed">{summary.tldr}</p>
-        )}
-        {Array.isArray(summary.key_points) && summary.key_points.length > 0 && (
-          <ul className="flex flex-col gap-1">
-            {summary.key_points.map((point, i) => (
-              <li key={i} className="text-xs text-slate-600 leading-relaxed flex gap-1.5">
-                <span className="text-indigo-500 shrink-0">•</span>
-                <span>{point}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {Array.isArray(result.chapters) && result.chapters.length > 0 && (
-          <p className="text-[11px] text-slate-400">
-            {result.chapters.length} chapters ·{' '}
-            {result.duration_seconds
-              ? `${Math.round(result.duration_seconds / 60)} min video`
-              : 'video'}
-          </p>
         )}
       </div>
     );
@@ -355,7 +324,7 @@ export default function HistoryPanel() {
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-bold text-slate-900">History</h2>
           <p className="text-[11px] text-slate-500 leading-relaxed mt-0.5">
-            Every agent run, saved — research, YouTube, CV and chats.
+            Every agent run, saved — research, CV and chats.
             Reopen any of them without re-running the agent.
           </p>
         </div>
@@ -399,7 +368,7 @@ export default function HistoryPanel() {
         <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center">
           <History className="w-5 h-5 text-slate-300 mx-auto mb-2" />
           <p className="text-xs text-slate-500 leading-relaxed">
-            No runs yet. Research something, summarize a video, analyze
+            No runs yet. Research something, analyze
             a CV or ask the agent — each run will be saved here.
           </p>
         </div>

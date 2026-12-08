@@ -65,44 +65,6 @@ class SummaryResponse(BaseModel):
     cached: bool = False
 
 
-class YoutubeSummaryRequest(BaseModel):
-    url: str = Field(..., description="YouTube video link (watch, youtu.be, Shorts, embed, live)")
-    detail: str = Field("short", description="'short' (TL;DR + key points) or 'detailed' (+ numbers/dates + action items)")
-
-
-class YoutubeChapter(BaseModel):
-    start_seconds: float
-    title: str
-
-
-class YoutubeSummaryResult(BaseModel):
-    video_id: str
-    url: str
-    title: str
-    channel: str = ""
-    thumbnail_url: str = ""
-    duration_seconds: Optional[float] = None
-    doc_id: str
-    summary: SummaryResponse
-    chapters: List[YoutubeChapter] = Field(default_factory=list)
-
-
-class YoutubeJobResponse(BaseModel):
-    job_id: str
-    status: str  # pending | processing | done | error
-    stage: str = ""
-    progress: int = 0
-    result: Optional[YoutubeSummaryResult] = None
-    error: Optional[str] = None
-
-
-class YoutubeUsageResponse(BaseModel):
-    month: str
-    used: int
-    limit: int
-    remaining: int
-
-
 class ResearchRequest(BaseModel):
     query: str = Field(..., description="Topic to research on the live web (restaurant, company, product, person)")
     context: Optional[str] = Field(None, description="Optional extra context from the user")
@@ -207,7 +169,7 @@ class AgentRunDetailResponse(AgentRunResponse):
 
 
 class JobResponse(BaseModel):
-    """Poll view of a background job (research or YouTube)."""
+    """Poll view of a background job (research)."""
 
     job_id: str
     agent: str

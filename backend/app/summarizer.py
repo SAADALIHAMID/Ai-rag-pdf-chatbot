@@ -211,9 +211,8 @@ async def _map_reduce_summary(
 ) -> Dict[str, Any]:
     """Map-reduce chunk dicts into the structured summary payload.
 
-    Shared by generate_summary (chunks loaded from ChromaDB) and
-    generate_summary_from_chunks (caller-supplied chunks, e.g. a
-    YouTube transcript — no ChromaDB read). Does not touch the cache.
+    Shared by generate_summary (chunks loaded from ChromaDB).
+    Does not touch the cache.
     """
     used_chunks = _sample_chunks(chunks)
     groups = _group_texts(used_chunks)
@@ -318,47 +317,6 @@ async def generate_summary(
 
         chunks = _load_chunks(doc_id)
         filename = chunks[0].get("filename", "Unknown")
-        payload = await _map_reduce_summary(chunks, doc_id, filename, detail)
-        _write_cache(doc_id, detail, payload)
-        return payload
-
-
-async def generate_summary_from_chunks(
-    chunks: List[Dict[str, Any]],
-    doc_id: str,
-    filename: str,
-    detail: str = "short",
-    force: bool = False,
-) -> Dict[str, Any]:
-    """Summarize caller-supplied chunk dicts without touching ChromaDB.
-
-    Used by the YouTube job (lazy indexing): the transcript is chunked
-    in memory and summarized directly, so no ONNX model is loaded and
-    no vectors are written. Same cache files as generate_summary, so
-    GET/POST summary for the same doc_id + detail returns the cached
-    result afterwards. ``chunks`` must be chunk dicts with "text" (the
-    same shape chunk_pages_data produces).
-    """
-    detail = "detailed" if detail == "detailed" else "short"
-    if not chunks:
-        raise DocumentNotFoundError(
-            f"Document {doc_id} has no text chunks to summarize."
-        )
-
-    if not force:
-        try:
-            return get_cached_summary(doc_id, detail)
-        except SummaryNotGeneratedError:
-            pass
-
-    async with _get_lock(doc_id):
-        # Re-check inside the lock: another request may have just finished.
-        if not force:
-            try:
-                return get_cached_summary(doc_id, detail)
-            except SummaryNotGeneratedError:
-                pass
-
         payload = await _map_reduce_summary(chunks, doc_id, filename, detail)
         _write_cache(doc_id, detail, payload)
         return payload

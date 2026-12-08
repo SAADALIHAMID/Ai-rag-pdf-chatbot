@@ -1,14 +1,13 @@
 """Tests for the Phase 4 LangGraph router + unified main agent.
 
-The LLM, the retriever, the summarizer and the YouTube/research
-backends are all mocked — no real network and no real Groq calls.
+The LLM, the retriever, the summarizer and the research
+backend are all mocked — no real network and no real Groq calls.
 The router classification, the fact-checker and the graph wiring are
 what is under test here.
 Run:  .venv/bin/python -m pytest tests/ -v
 """
 import json
 import re
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -44,9 +43,7 @@ def _fake_complete_factory():
                 user = m.get("content", "")
         if "route a user's message" in system:
             text = user.lower()
-            if "youtube.com" in text or "youtu.be" in text:
-                intent = "youtube"
-            elif "summar" in text:
+            if "summar" in text:
                 intent = "summary"
             elif "compar" in text:
                 intent = "compare"
@@ -54,7 +51,7 @@ def _fake_complete_factory():
                 intent = "research"
             else:
                 intent = "qa"
-            return json.dumps({"intent": intent, "youtube_url": None})
+            return json.dumps({"intent": intent})
         if "verify factual claims" in system:
             claims_block = user.split("--- CLAIMS ---")[-1]
             claims = [
@@ -100,11 +97,6 @@ def test_classify_each_intent():
     assert router_mod._classify("Summarize my CV", True)["intent"] == "summary"
     assert router_mod._classify("Compare the two contracts", True)["intent"] == "compare"
     assert router_mod._classify("Research Veracruz All Natural", False)["intent"] == "research"
-    result = router_mod._classify(
-        "Summarize https://www.youtube.com/watch?v=dQw4w9WgXcQ", True
-    )
-    assert result["intent"] == "youtube"
-    assert result["youtube_url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
 
 def test_classify_heuristic_fallback(monkeypatch):
@@ -112,7 +104,6 @@ def test_classify_heuristic_fallback(monkeypatch):
     monkeypatch.setattr(
         llm_client, "complete", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no key"))
     )
-    assert router_mod._classify("Summarize https://youtu.be/dQw4w9WgXcQ", True)["intent"] == "youtube"
     assert router_mod._classify("Please summarize this document", True)["intent"] == "summary"
     assert router_mod._classify("What is in the contract?", True)["intent"] == "qa"
     assert router_mod._classify("What is in the contract?", False)["intent"] == "research"
@@ -161,47 +152,6 @@ def test_summary_path(monkeypatch):
     result = router_mod.run_agent("Summarize my CV", doc_ids=["d1"])
     assert result["intent"] == "summary"
     assert "Tkxel" in result["answer"]
-
-
-def test_youtube_path(monkeypatch):
-    _mock_retrieval(monkeypatch)
-    fake_transcript = SimpleNamespace(
-        video_id="dQw4w9WgXcQ",
-        title="Rick Astley - Never Gonna Give You Up",
-        channel="Rick Astley",
-        thumbnail_url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
-        duration_seconds=212.0,
-        segments=[{"text": "Never gonna give you up", "start": 0.0, "duration": 3.0}],
-        source="transcript_api",
-    )
-    monkeypatch.setattr(router_mod, "fetch_transcript", lambda url: fake_transcript)
-    saved = {}
-    monkeypatch.setattr(
-        router_mod, "save_transcript_cache", lambda *a, **k: saved.__setitem__("called", True)
-    )
-
-    async def _fake_summary_from_chunks(
-        chunks, doc_id, filename, detail="short", force=False
-    ):
-        return {
-            "doc_id": doc_id,
-            "filename": fake_transcript.title,
-            "detail": detail,
-            "tldr": "Saad worked at Tkxel from January 2025 to November 2026.",
-            "key_points": ["A famous song"],
-            "numbers_dates": [],
-            "action_items": [],
-        }
-
-    monkeypatch.setattr(
-        router_mod, "generate_summary_from_chunks", _fake_summary_from_chunks
-    )
-    result = router_mod.run_agent(
-        "Summarize https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-    )
-    assert result["intent"] == "youtube"
-    assert "Rick Astley" in result["answer"]
-    assert saved.get("called"), "Agent YouTube path must cache the transcript for later chat"
 
 
 def test_research_path(monkeypatch):

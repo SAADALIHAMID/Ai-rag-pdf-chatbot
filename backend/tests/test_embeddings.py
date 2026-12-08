@@ -2,7 +2,7 @@
 
 Regression: a 32-chunk batch spiked RSS by ~240 MB on top of the
 ~200 MB model load (peak 501 MB locally), OOM-killing the Render
-Free (512 MB) worker mid-YouTube-job on 29 Nov 2026. Batches must
+Free (512 MB) worker mid-background-job on 29 Nov 2026. Batches must
 stay small; the fake model records the batch sizes it receives.
 Run:  .venv/bin/python -m pytest tests/test_embeddings.py -v
 """

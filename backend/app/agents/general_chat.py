@@ -30,7 +30,7 @@ GENERAL_CHAT_SYSTEM_PROMPT = (
     "About DocuMind (answer from this, do not invent more): DocuMind has "
     "ONE main agent that routes each question to a specialist — document "
     "Q&A (answers from uploaded PDFs with citations), document summaries, "
-    "YouTube video summaries, web research, and document comparison. "
+    "web research, and document comparison. "
     "Document answers are fact-checked against the document before they "
     "are shown. You are the general-chat side of that main agent.\n\n"
     "Rules: never claim to know the contents of a document the user has "
