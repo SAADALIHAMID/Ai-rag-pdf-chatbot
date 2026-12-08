@@ -22,6 +22,7 @@ import { streamResearch, startResearchJob, fetchJob } from '../services/api';
 export default function ResearchPanel() {
   const [query, setQuery] = useState('');
   const [context, setContext] = useState('');
+  const [background, setBackground] = useState(false);
   const [stage, setStage] = useState('idle'); // idle | working | done | error
   const [steps, setSteps] = useState([]);
   const [report, setReport] = useState(null);
@@ -34,6 +35,33 @@ export default function ResearchPanel() {
     setReport(null);
     setSteps([]);
     setStage('working');
+
+    // Background path: start a job, poll until it finishes.
+    if (background) {
+      try {
+        const { job_id } = await startResearchJob(trimmed, context.trim() || null);
+        for (;;) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          const job = await fetchJob(job_id);
+          if (Array.isArray(job.steps)) setSteps(job.steps);
+          if (job.status === 'done') {
+            if (job.result) setReport(job.result);
+            setStage('done');
+            return;
+          }
+          if (job.status === 'error') {
+            setErrorMessage(job.error || 'Research failed.');
+            setStage('error');
+            return;
+          }
+        }
+      } catch (err) {
+        setErrorMessage(err.message || 'Research failed to start.');
+        setStage('error');
+        return;
+      }
+    }
+
     await streamResearch(trimmed, context.trim() || null, {
       onStep: (step) => {
         if (step) setSteps((prev) => [...prev, step]);
