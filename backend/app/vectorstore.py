@@ -93,8 +93,8 @@ class ChromaVectorStore:
                     "file_hash": file_hash,
                     "total_pages": total_pages
                 }
-                # YouTube chunks carry the transcript timestamp (seconds
-                # into the video). ChromaDB rejects None metadata values,
+                # Some chunks carry an optional timestamp (seconds into
+                # the source). ChromaDB rejects None metadata values,
                 # so only include the key when a value is present.
                 if c.get("start_seconds") is not None:
                     meta["start_seconds"] = float(c["start_seconds"])

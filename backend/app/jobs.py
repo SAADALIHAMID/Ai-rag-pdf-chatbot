@@ -1,16 +1,14 @@
 """Background jobs: long agent work that must not block the caller.
 
-Multi-agent parallel sessions: a research job or YouTube summary is
-started with one HTTP call (202 + job id) and runs on its own
-asyncio task, so the user can start another agent while one is
-still working. The job's live state (stage, progress, steps) and
-its final result live in the same ``agent_runs`` row that History
-reopens later — one record, two views (``GET /api/jobs/{id}`` for
-polling, ``GET /api/runs/{id}`` for the saved result).
+Multi-agent parallel sessions: a research job is started with one
+HTTP call (202 + job id) and runs on its own asyncio task, so the
+user can start another agent while one is still working. The job's
+live state (stage, progress, steps) and its final result live in
+the same ``agent_runs`` row that History reopens later — one record,
+two views (``GET /api/jobs/{id}`` for polling,
+``GET /api/runs/{id}`` for the saved result).
 
-The YouTube job runner lives in ``app.youtube`` (its job state is
-mirrored into runs from ``_set_job``); this module owns the
-research runner and the shared task tracking.
+This module owns the research runner and the shared task tracking.
 """
 import asyncio
 import logging

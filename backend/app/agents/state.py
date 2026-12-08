@@ -22,16 +22,14 @@ class AgentState(TypedDict, total=False):
     # doc_ids the user asked about (active document first); may be empty.
     doc_ids: List[str]
     # Evidence a document agent retrieved: chunk dicts (text, filename,
-    # page_number, score, start_seconds for video transcripts).
+    # page_number, score, start_seconds when present).
     chunks: Annotated[List[Dict[str, Any]], operator.add]
     # Evidence a web agent gathered: {title, link, text} per page.
     web_results: Annotated[List[Dict[str, Any]], operator.add]
     # The agent node's draft answer, before fact-checking.
     draft: str
-    # Router's decision: qa | summary | youtube | research | compare.
+    # Router's decision: qa | summary | research | compare.
     intent: str
-    # Extra router output: a YouTube URL found in the question, if any.
-    youtube_url: Optional[str]
     # The research report dict (researcher node only).
     report: Optional[Dict[str, Any]]
     # Fact-checker output: {checked, supported, removed, status, notes}.

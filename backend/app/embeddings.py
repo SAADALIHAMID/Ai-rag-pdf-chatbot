@@ -7,7 +7,7 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 # Small ONNX batches on purpose. Measured 29 Nov 2026 (Tate video,
-# 649 transcript segments -> 32 chunks): the model load alone adds
+# 649 segments -> 32 chunks): the model load alone adds
 # ~200 MB RSS, and one 32-chunk batch adds ~240 MB more — peak
 # 501 MB locally, over Render Free's 512 MB once the app baseline
 # is added, so the worker was OOM-killed mid-job ("Failed to fetch",

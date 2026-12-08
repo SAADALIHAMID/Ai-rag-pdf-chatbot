@@ -47,17 +47,17 @@ def _fake_complete_factory(calls=None):
         if "route a user's message" in system:
             text = user.lower()
             if "how many agents" in text or "what can you do" in text:
-                return json.dumps({"intent": "general_chat", "youtube_url": None})
+                return json.dumps({"intent": "general_chat"})
             if "research" in text:
-                return json.dumps({"intent": "research", "youtube_url": None})
-            return json.dumps({"intent": "qa", "youtube_url": None})
+                return json.dumps({"intent": "research"})
+            return json.dumps({"intent": "qa"})
         if "needs current information" in system:
             text = user.lower()
             needs = any(w in text for w in ("latest", "weather", "news", "today", "price"))
             return json.dumps({"needs_search": needs})
         return (
             "DocuMind has one main agent with specialist agents for "
-            "documents, summaries, YouTube, research and comparison."
+            "documents, summaries, research and comparison."
         )
 
     return fake_complete
@@ -285,7 +285,7 @@ def test_session_endpoints_crud(monkeypatch, tmp_path):
 def test_session_message_streams_and_saves(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite:///{tmp_path}/sse.db")
     monkeypatch.setattr(
-        main_mod, "_classify", lambda q, has_docs: {"intent": "general_chat", "youtube_url": None}
+        main_mod, "_classify", lambda q, has_docs: {"intent": "general_chat"}
     )
 
     async def fake_stream(question, history=None):

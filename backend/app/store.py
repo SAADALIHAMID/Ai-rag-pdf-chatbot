@@ -60,7 +60,7 @@ _memory: Dict[str, Any] = {"sessions": {}, "messages": {}, "cv": {}, "runs": {}}
 
 
 class AgentRun(Base):
-    """One saved run of any agent: research, YouTube summary, CV
+    """One saved run of any agent: research, CV
     analysis/match/rebuild, or an agent-chat answer.
 
     A run is also the background-job record: it is created when the
@@ -488,7 +488,7 @@ def delete_cv_artifact(doc_id: str) -> bool:
 
 # ---------------------------------------------------------------------------
 # Agent runs — per-agent saved sessions + background-job records
-# (multi-agent parallel sessions: every research run, YouTube job,
+# (multi-agent parallel sessions: every research run,
 # CV analysis/match/rebuild and agent-chat answer gets one row)
 # ---------------------------------------------------------------------------
 
@@ -557,7 +557,7 @@ def create_run(
     error: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create a run record. ``run_id`` is given by callers that already
-    own an id (YouTube jobs: the run id IS the job id, so the same id
+    own an id (background jobs: the run id IS the job id, so the same id
     polls the job and reopens the run). Otherwise a fresh id is made."""
     run_id = run_id or f"run_{uuid.uuid4().hex[:12]}"
     now = _now()
@@ -624,7 +624,7 @@ def get_run(run_id: str) -> Optional[Dict[str, Any]]:
 
 def list_runs(agent: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
     """All runs, most recently updated first. ``agent`` filters
-    (research | youtube | cv | general_chat | ...). The list view
+    (research | cv | general_chat | ...). The list view
     omits the full result JSON — reopen a run to get it."""
     limit = max(1, min(int(limit), 100))
     factory = _get_session_factory()

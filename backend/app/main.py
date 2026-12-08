@@ -20,28 +20,12 @@ from app.jobs import (
     run_research_job,
     start_background,
 )
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, YoutubeSummaryRequest, YoutubeJobResponse, YoutubeUsageResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse
 from app.agents.general_chat import stream_general_chat
 from app.agents.researcher import run_research
 from app.agents.router import _classify, run_agent
-from app.youtube import (
-    run_youtube_job,
-    init_youtube_job,
-    get_youtube_job,
-    extract_video_id,
-    get_usage as get_youtube_usage,
-    build_text_chunks,
-    ensure_indexed_for_chat,
-    youtube_needs_indexing,
-)
-from app.transcript_cache import (
-    delete_transcript_cache,
-    list_cached_transcript_doc_ids,
-    load_transcript_cache,
-)
 from app.summarizer import (
     generate_summary,
-    generate_summary_from_chunks,
     get_cached_summary,
     delete_cached_summaries,
     DocumentNotFoundError,
@@ -298,11 +282,7 @@ async def query_document(request: QueryRequest):
     GREETING_PHRASES = {"kaise ho", "kya haal", "good morning", "good evening", "who are you"}
     _first_words = re.findall(r"[a-z]+", clean_q)
     is_greeting = (bool(_first_words) and _first_words[0] in GREETING_WORDS) or clean_q in GREETING_PHRASES
-    # A summarized video counts as a document even before its first chat
-    # (lazy indexing: it has a transcript cache but no Chroma chunks yet).
-    has_docs = bool(vector_store.get_all_documents()) or bool(
-        list_cached_transcript_doc_ids()
-    )
+    has_docs = bool(vector_store.get_all_documents())
 
     if is_greeting or not has_docs:
         greeting_text = (
@@ -320,30 +300,7 @@ async def query_document(request: QueryRequest):
 
     start_time = time.time()
 
-    # Lazy indexing (YouTube): a first chat question on a summarized
-    # video needs its transcript embedded first (one-time wait). The
-    # check is cheap; the actual indexing runs inside the generator so
-    # the "status" event below reaches the client before the wait.
-    needs_prep = bool(request.doc_id) and youtube_needs_indexing(request.doc_id)
-
     async def sse_chat_generator():
-        if needs_prep:
-            yield {
-                "event": "status",
-                "data": json.dumps({
-                    "message": (
-                        "Preparing this video for chat (first time) — "
-                        "indexing the transcript. It only takes a moment."
-                    )
-                }),
-            }
-            prep = await asyncio.to_thread(
-                ensure_indexed_for_chat, request.doc_id
-            )
-            logger.info(
-                f"Lazy chat indexing for {request.doc_id}: {prep}"
-            )
-
         try:
             # Step 6: Hybrid Search Retrieval (Top 20 candidates)
             candidates = await asyncio.to_thread(
@@ -412,28 +369,8 @@ async def query_document(request: QueryRequest):
 
 @app.get("/api/documents")
 async def list_documents():
-    """List all ingested documents and stats.
-
-    Also lists summarized YouTube videos that are not indexed yet
-    (lazy indexing): they have a transcript cache but no Chroma chunks,
-    and are marked indexed=False so the UI can tell them apart.
-    """
+    """List all ingested documents and stats."""
     docs = vector_store.get_all_documents()
-    seen = {d.get("doc_id") for d in docs}
-    for doc_id in list_cached_transcript_doc_ids():
-        if doc_id in seen:
-            continue
-        cached = load_transcript_cache(doc_id)
-        if cached is None:
-            continue
-        docs.append({
-            "doc_id": doc_id,
-            "filename": cached.get("title") or doc_id,
-            "file_hash": "",
-            "total_pages": cached.get("total_pages", 1),
-            "chunk_count": cached.get("chunk_count", 0),
-            "indexed": False,
-        })
     return {"documents": docs, "total": len(docs)}
 
 @app.post("/api/documents/{doc_id}/summary", response_model=SummaryResponse)
@@ -451,25 +388,7 @@ async def create_document_summary(doc_id: str, request: SummaryRequest = Summary
     try:
         result = await generate_summary(doc_id, detail=request.detail, force=request.force)
     except DocumentNotFoundError as e:
-        # Lazy indexing: a summarized video has no Chroma chunks yet —
-        # summarize from its cached transcript instead of 404ing.
-        cached = load_transcript_cache(doc_id) if doc_id.startswith("yt_") else None
-        if cached is None:
-            raise HTTPException(status_code=404, detail=str(e))
-        try:
-            chunks = await asyncio.to_thread(
-                build_text_chunks,
-                cached["video_id"],
-                cached.get("title") or doc_id,
-                cached["segments"],
-            )
-            result = await generate_summary_from_chunks(
-                chunks, doc_id, cached.get("title") or doc_id,
-                detail=request.detail, force=request.force,
-            )
-        except Exception as e2:
-            logger.error(f"Summary generation failed for {doc_id}: {e2}", exc_info=True)
-            raise HTTPException(status_code=502, detail=f"Summary generation failed: {e2}")
+        raise HTTPException(status_code=404, detail=str(e))
     except RuntimeError as e:
         # GROQ_API_KEY missing (llm_client.complete raises RuntimeError)
         raise HTTPException(status_code=503, detail=str(e))
@@ -488,65 +407,6 @@ async def read_document_summary(doc_id: str, detail: str = "short"):
     except SummaryNotGeneratedError as e:
         raise HTTPException(status_code=404, detail=str(e))
     return SummaryResponse(**result)
-
-@app.post("/api/youtube/summary", status_code=202)
-async def create_youtube_summary(
-    request: YoutubeSummaryRequest, background_tasks: BackgroundTasks
-):
-    """Start a YouTube video summary job (async — transcript fetch can
-    take 30-60 seconds). Poll GET /api/youtube/summary/{job_id} or
-    GET /api/jobs/{job_id}. The job is also saved as a run, so it
-    reopens later from History.
-
-    Limits: 100 completed summaries per calendar month, 30 minutes
-    maximum video length. Multiple jobs may run at the same time (the
-    old one-job-at-a-time lock was removed 30 Nov 2026 — multi-agent
-    parallel sessions). All limits return 429 with a plain-English
-    message.
-    """
-    if request.detail not in ("short", "detailed"):
-        raise HTTPException(status_code=400, detail="detail must be 'short' or 'detailed'.")
-    try:
-        extract_video_id(request.url)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    usage = get_youtube_usage()
-    if usage["remaining"] <= 0:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Monthly YouTube limit reached ({usage['limit']} videos per month). Try again next month.",
-        )
-    job_id = f"ytjob_{uuid.uuid4().hex[:12]}"
-    # The run id IS the job id: the same id polls the job
-    # (GET /api/jobs/{id}) and reopens the saved run (GET /api/runs/{id}).
-    store.create_run(
-        "youtube",
-        request.url,
-        input_summary=request.url,
-        run_id=job_id,
-        status="processing",
-        stage="Queued",
-        progress=0,
-    )
-    init_youtube_job(job_id)
-    background_tasks.add_task(run_youtube_job, job_id, request.url, request.detail)
-    return {"job_id": job_id, "status": "processing", "stage": "Queued", "progress": 0}
-
-
-@app.get("/api/youtube/summary/{job_id}", response_model=YoutubeJobResponse)
-async def read_youtube_summary(job_id: str):
-    """Poll a YouTube summary job: pending | processing | done | error."""
-    job = get_youtube_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail=f"YouTube job {job_id} not found.")
-    return YoutubeJobResponse(**job)
-
-
-@app.get("/api/youtube/usage", response_model=YoutubeUsageResponse)
-async def read_youtube_usage():
-    """Monthly YouTube quota: {month, used, limit, remaining}."""
-    return YoutubeUsageResponse(**get_youtube_usage())
-
 
 @app.post("/api/cv/analyze")
 async def analyze_cv(file: UploadFile = File(...)):
@@ -826,7 +686,7 @@ async def agent_chat(request: AgentChatRequest):
     """Unified main agent (Phase 4): one endpoint for everything.
 
     The user asks in plain words; the LangGraph router picks the right
-    specialist (document Q&A, summary, YouTube, web research, compare),
+    specialist (document Q&A, summary, web research, compare),
     the fact-checker verifies the draft, and the synthesizer returns the
     final answer with citations and the step timeline.
     """
@@ -849,7 +709,7 @@ async def agent_chat(request: AgentChatRequest):
         logger.error(f"Agent chat failed for {message[:80]!r}: {e}", exc_info=True)
         raise HTTPException(status_code=502, detail=f"Agent failed: {e}")
     # Save the run (multi-agent History): the agent is the routed
-    # intent (research / youtube / general_chat / qa / summary /
+    # intent (research / general_chat / qa / summary /
     # compare), so past agent answers reopen without re-running.
     try:
         answer = result.get("answer", "") or ""
@@ -999,7 +859,7 @@ async def send_chat_session_message(session_id: str, request: ChatMessageRequest
 
 @app.get("/api/runs", response_model=List[AgentRunResponse])
 async def list_agent_runs(agent: Optional[str] = None, limit: int = 50):
-    """Saved runs of every agent (History): research, YouTube, CV,
+    """Saved runs of every agent (History): research, CV,
     agent chat — most recent first. ``agent`` filters by agent.
     The list omits the full result; reopen a run to get it."""
     return store.list_runs(agent=agent, limit=limit)
@@ -1025,7 +885,7 @@ async def delete_agent_run(run_id: str):
 
 @app.get("/api/jobs/{job_id}", response_model=JobResponse)
 async def get_background_job(job_id: str):
-    """Poll a background job (research or YouTube): live status,
+    """Poll a background job (research): live status,
     stage, progress and steps while it runs; the full result when
     it is done. A job id IS a run id — the same record backs both."""
     data = store.get_run(job_id)
@@ -1050,7 +910,6 @@ async def delete_document(doc_id: str):
         vector_store.collection.delete(where={"doc_id": doc_id})
         hybrid_retriever.update_bm25_index()
         delete_cached_summaries(doc_id)
-        delete_transcript_cache(doc_id)
         delete_cv_artifacts(doc_id)
         return {"status": "success", "message": f"Document {doc_id} deleted."}
     except Exception as e:

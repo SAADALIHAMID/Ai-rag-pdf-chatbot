@@ -4,13 +4,12 @@ Agent orchestration (Phase 4 — Agentic Roadmap). ONE unified main agent.
 The user asks anything in plain words; the LangGraph decides what runs:
   START -> router -> one agent node -> fact_checker -> synthesizer -> END
 
-  router:      LLM classification (qa / summary / youtube / research /
+  router:      LLM classification (qa / summary / research /
                compare / general_chat), with plain heuristics as a fallback when the
                classification call fails or the JSON is malformed.
   qa_agent:    the existing RAG pipeline (hybrid_retriever + reranker +
                strict guardrail prompt) — answers from uploaded documents.
   summary_agent: Phase 1 generate_summary for the active document.
-  youtube_agent: Phase 2 fetch_transcript + store + generate_summary.
   research_agent: Phase 3 researcher (live web research + report).
   compare_agent: Phase 1 summaries of two documents, then an LLM
                comparison (differences + similarities).
@@ -44,49 +43,36 @@ from app.config import settings
 from app.hybrid_retriever import hybrid_retriever
 from app.llm import llm_client
 from app.reranker import reranker
-from app.summarizer import DocumentNotFoundError, generate_summary, generate_summary_from_chunks
-from app.transcript_cache import save_transcript_cache
+from app.summarizer import DocumentNotFoundError, generate_summary
 from app.vectorstore import vector_store
-from app.youtube import (
-    build_text_chunks,
-    ensure_indexed_for_chat,
-    extract_video_id,
-    fetch_transcript,
-)
 
 logger = logging.getLogger(__name__)
 
-INTENTS = ("qa", "summary", "youtube", "research", "compare", "general_chat")
+INTENTS = ("qa", "summary", "research", "compare", "general_chat")
 
 ROUTER_SYSTEM_PROMPT = (
     "You route a user's message to exactly one specialist agent. Reply "
-    "with JSON only: {\"intent\": \"<one of qa, summary, youtube, "
-    "research, compare, general_chat>\", \"youtube_url\": \"<url or null>\"}. No other "
+    "with JSON only: {\"intent\": \"<one of qa, summary, "
+    "research, compare, general_chat>\"}. No other "
     "text.\n\n"
     "Intents:\n"
     "- qa: a question about an uploaded document (facts, numbers, rules, "
     "explanations from the document).\n"
-    "- summary: the user wants a summary of a document or video "
+    "- summary: the user wants a summary of a document "
     "('summarize', 'summary', 'tldr', 'key points').\n"
-    "- youtube: the message contains a YouTube link — summarize that video.\n"
     "- research: the user wants fresh facts from the live web (a company, "
     "restaurant, product, person, or current information not in a document).\n"
     "- compare: the user wants two documents compared ('compare', "
     "'difference between', 'versus', 'vs').\n"
     "- general_chat: a general question or chat that is NOT about an "
-    "uploaded document, a summary, a YouTube video, or fresh web facts "
+    "uploaded document, a summary, or fresh web facts "
     "— greetings, small talk, questions about the assistant itself "
     "('how many agents do you have', 'what can you do'), explanations, "
     "opinions, or general knowledge the model already knows.\n\n"
-    "A YouTube link always wins: if the message has one, intent is "
-    "youtube and youtube_url is that link. A summary request about a "
+    "A summary request about a "
     "document is 'summary', not 'qa'. A question the model can answer "
     "from its own knowledge is 'general_chat', not 'research' — "
     "research is only for fresh facts from the live web."
-)
-
-_YOUTUBE_URL_RE = re.compile(
-    r"https?://(?:www\.|m\.)?(?:youtube\.com/watch\?[^ \s]*|youtu\.be/[A-Za-z0-9_-]{11}[^ \s]*)"
 )
 
 ABSENCE_REFUSAL = "I couldn't find the answer in the uploaded document."
@@ -109,11 +95,6 @@ def _is_greeting(question: str) -> bool:
     return (bool(words) and words[0] in _GREETING_WORDS) or clean in _GREETING_PHRASES
 
 
-def _find_youtube_url(text: str) -> Optional[str]:
-    match = _YOUTUBE_URL_RE.search(text or "")
-    return match.group(0) if match else None
-
-
 # Questions about the assistant itself — these are general chat, never
 # a research report ("how many agents do u have" used to come back as
 # a restaurant/business report with every section "Not found").
@@ -134,8 +115,6 @@ _META_PATTERNS = (
 def _heuristic_intent(question: str, has_docs: bool) -> str:
     """Plain fallback when the LLM classification fails."""
     text = (question or "").lower()
-    if _find_youtube_url(question):
-        return "youtube"
     if "compar" in text or " vs " in text or "versus" in text or "difference between" in text:
         return "compare"
     if "summar" in text or "tldr" in text or "key points" in text:
@@ -161,9 +140,6 @@ def _heuristic_intent(question: str, has_docs: bool) -> str:
 
 def _classify(question: str, has_docs: bool) -> Dict[str, Any]:
     """LLM classification with a heuristic fallback."""
-    youtube_url = _find_youtube_url(question)
-    if youtube_url:
-        return {"intent": "youtube", "youtube_url": youtube_url}
     try:
         raw = llm_client.complete(
             messages=[
@@ -180,11 +156,10 @@ def _classify(question: str, has_docs: bool) -> Dict[str, Any]:
         data = json.loads(text[start : end + 1]) if start != -1 and end > start else {}
         intent = str(data.get("intent", "")).strip().lower()
         if intent in INTENTS:
-            found_url = data.get("youtube_url") or youtube_url
-            return {"intent": intent, "youtube_url": found_url}
+            return {"intent": intent}
     except Exception as e:
         logger.warning(f"Router classification failed, using heuristics: {e}")
-    return {"intent": _heuristic_intent(question, has_docs), "youtube_url": youtube_url}
+    return {"intent": _heuristic_intent(question, has_docs)}
 
 
 def _step(node: str, message: str) -> Dict[str, str]:
@@ -205,14 +180,12 @@ def router_node(state: AgentState) -> Dict[str, Any]:
     label = {
         "qa": "document Q&A",
         "summary": "document summary",
-        "youtube": "YouTube summary",
         "research": "web research",
         "compare": "document comparison",
         "general_chat": "general chat",
     }.get(intent, intent)
     return {
         "intent": intent,
-        "youtube_url": result.get("youtube_url"),
         "steps": [_step("router", f"Router chose {label}.")],
     }
 
@@ -221,23 +194,6 @@ def qa_node(state: AgentState) -> Dict[str, Any]:
     question = state.get("question", "")
     doc_id = (state.get("doc_ids") or [None])[0]
     steps: List[Dict[str, str]] = []
-    # Lazy indexing (YouTube): a first question about a summarized
-    # video embeds its cached transcript now (one-time wait). The step
-    # below is what the user sees in the Agent mode timeline.
-    if doc_id:
-        try:
-            prep = ensure_indexed_for_chat(doc_id)
-        except Exception as e:
-            logger.error(f"Lazy chat indexing failed for {doc_id}: {e}", exc_info=True)
-            prep = {"indexed": False, "chunk_count": 0}
-        if prep.get("indexed"):
-            steps.append(
-                _step(
-                    "qa_agent",
-                    f"Prepared this video for chat (first time) — indexed "
-                    f"{prep['chunk_count']} transcript chunk(s).",
-                )
-            )
     try:
         candidates = hybrid_retriever.retrieve(query=question, doc_id=doc_id)
         chunks = reranker.rerank(
@@ -306,50 +262,6 @@ def summary_node(state: AgentState) -> Dict[str, Any]:
         "draft": _summary_draft(summary),
         "chunks": chunks,
         "steps": [_step("summarizer_agent", f"Summary ready for '{summary.get('filename', doc_id)}'.")],
-    }
-
-
-def youtube_node(state: AgentState) -> Dict[str, Any]:
-    url = state.get("youtube_url") or _find_youtube_url(state.get("question", "")) or ""
-    try:
-        video_id = extract_video_id(url)
-    except ValueError as e:
-        return {
-            "draft": str(e),
-            "steps": [_step("youtube_agent", "The YouTube link was not valid.")],
-        }
-    transcript = fetch_transcript(url)
-    # Lazy indexing: summarize from text chunks only — no Chroma write,
-    # no ONNX load — so a long video cannot OOM-kill the worker here
-    # either (same fix as the /api/youtube/summary job, PR #6). The
-    # transcript is cached so a later chat question can index it once.
-    doc_id = f"yt_{transcript.video_id}"
-    chunks = build_text_chunks(
-        transcript.video_id, transcript.title, transcript.segments
-    )
-    summary = asyncio.run(
-        generate_summary_from_chunks(chunks, doc_id, transcript.title, detail="short")
-    )
-    save_transcript_cache(
-        doc_id,
-        transcript.video_id,
-        transcript.title,
-        transcript.channel,
-        transcript.thumbnail_url,
-        transcript.duration_seconds,
-        transcript.segments,
-        len(chunks),
-    )
-    draft = (
-        f"Video: {transcript.title} ({transcript.channel})\n\n"
-        + _summary_draft(summary)
-    )
-    return {
-        "draft": draft,
-        "chunks": chunks,
-        "steps": [
-            _step("youtube_agent", f"Transcript fetched ({transcript.source}), summary ready.")
-        ],
     }
 
 
@@ -576,7 +488,6 @@ def build_graph():
     graph.add_node("router", router_node)
     graph.add_node("qa_agent", qa_node)
     graph.add_node("summary_agent", summary_node)
-    graph.add_node("youtube_agent", youtube_node)
     graph.add_node("research_agent", research_node)
     graph.add_node("compare_agent", compare_node)
     graph.add_node("general_chat_agent", general_chat_node)
@@ -589,7 +500,6 @@ def build_graph():
         {
             "qa": "qa_agent",
             "summary": "summary_agent",
-            "youtube": "youtube_agent",
             "research": "research_agent",
             "compare": "compare_agent",
             "general_chat": "general_chat_agent",
@@ -598,7 +508,6 @@ def build_graph():
     for agent in (
         "qa_agent",
         "summary_agent",
-        "youtube_agent",
         "research_agent",
         "compare_agent",
     ):
@@ -633,8 +542,8 @@ def run_agent(
         return {
             "answer": (
                 "Hello! I am DocuMind's main agent. Ask me anything — a "
-                "question about your documents, a summary, a YouTube video "
-                "link, or a web research topic — and I will route it to the "
+                "question about your documents, a summary, or a web "
+                "research topic — and I will route it to the "
                 "right specialist and verify the answer before replying."
             ),
             "intent": "greeting",
