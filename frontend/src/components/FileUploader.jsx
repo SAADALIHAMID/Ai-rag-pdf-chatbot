@@ -131,10 +131,10 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
     <div className="h-full flex flex-col gap-3.5">
       
       {/* 1. Drag & Drop Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 flex flex-col shrink-0">
+      <div className="bg-gradient-to-b from-indigo-50/80 to-white rounded-2xl border border-indigo-200/70 shadow-md shadow-indigo-100/60 p-4 flex flex-col shrink-0">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center space-x-2">
-            <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 text-white flex items-center justify-center shadow-md shadow-indigo-200">
               <UploadCloud className="w-4 h-4" />
             </div>
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
@@ -176,7 +176,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
             disabled={isUploading}
           />
 
-          <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-indigo-600 flex items-center justify-center mx-auto mb-2.5 shadow-sm">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-50 to-violet-50 border border-indigo-200 text-indigo-600 flex items-center justify-center mx-auto mb-2.5 shadow-sm">
             {isUploading ? (
               <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
             ) : (
@@ -211,7 +211,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
             </div>
             <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
               <div
-                className="bg-indigo-600 h-1.5 rounded-full transition-all duration-300"
+                className="bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 h-1.5 rounded-full transition-all duration-300"
                 style={{ width: `${progressState.progress || 5}%` }}
               />
             </div>
@@ -228,10 +228,10 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
       </div>
 
       {/* 2. Documents Registry List */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 flex-1 flex flex-col min-h-0 overflow-hidden">
+      <div className="bg-gradient-to-b from-indigo-50/60 to-white rounded-2xl border border-indigo-200/70 shadow-md shadow-indigo-100/60 p-4 flex-1 flex flex-col min-h-0 overflow-hidden">
         <div className="flex items-center justify-between mb-3 shrink-0">
           <div className="flex items-center space-x-2">
-            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-500 text-white flex items-center justify-center shadow-md shadow-emerald-200">
               <Database className="w-4 h-4" />
             </div>
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
@@ -271,14 +271,14 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                   onClick={() => onSelectDoc && onSelectDoc(doc.doc_id)}
                   className={`p-3 rounded-xl border text-left cursor-pointer transition-all duration-150 relative group ${
                     isActive
-                      ? 'bg-indigo-50/70 border-indigo-300 shadow-sm ring-1 ring-indigo-400/30'
+                      ? 'bg-gradient-to-r from-indigo-50 to-violet-50 border-indigo-300 shadow-sm ring-1 ring-indigo-400/30'
                       : 'bg-slate-50/50 hover:bg-slate-100/70 border-slate-200/70'
                   }`}
                 >
                   <div className="flex items-start justify-between">
                     <div className="flex items-start space-x-2.5 min-w-0 pr-2">
                       <div className={`p-2 rounded-lg mt-0.5 shrink-0 shadow-sm ${
-                        isActive ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600 border border-slate-200'
+                        isActive ? 'bg-gradient-to-br from-indigo-500 to-violet-500 text-white' : 'bg-white text-slate-600 border border-slate-200'
                       }`}>
                         <FileText className="w-3.5 h-3.5" />
                       </div>

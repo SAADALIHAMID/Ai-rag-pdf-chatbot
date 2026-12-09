@@ -78,7 +78,7 @@ export default function MessageItem({ message, onOpenCitations }) {
             className={`p-4 sm:p-5 rounded-2xl text-xs sm:text-sm leading-relaxed ${
               isUser
                 ? 'bg-slate-900 text-white shadow-sm rounded-tr-sm'
-                : 'bg-white text-slate-800 border border-slate-200/90 shadow-sm rounded-tl-sm'
+                : 'bg-white text-slate-800 border border-indigo-100 shadow-sm rounded-tl-sm'
             }`}
           >
             {/* Answer Text */}
@@ -89,7 +89,7 @@ export default function MessageItem({ message, onOpenCitations }) {
                   {message.isStreaming && (
                     <span
                       aria-hidden="true"
-                      className="inline-block w-2 h-4 ml-0.5 align-text-bottom bg-indigo-600 animate-pulse"
+                      className="inline-block w-2 h-4 ml-0.5 align-text-bottom bg-violet-600 animate-pulse"
                     />
                   )}
                 </>
@@ -97,8 +97,8 @@ export default function MessageItem({ message, onOpenCitations }) {
                 <div className="flex items-center space-x-2 py-1 text-slate-400 text-xs" aria-live="polite">
                   <span className="flex space-x-1" aria-hidden="true">
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-bounce" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-bounce [animation-delay:150ms]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-bounce [animation-delay:300ms]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-violet-600 animate-bounce [animation-delay:150ms]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-fuchsia-500 animate-bounce [animation-delay:300ms]" />
                   </span>
                   <span className="font-medium text-slate-500">
                     {message.status === 'retrieving'

@@ -34,7 +34,7 @@ const AGENT_FILTERS = [
 ];
 
 const AGENT_META = {
-  research: { label: 'Research', Icon: Globe, color: 'text-indigo-600 bg-indigo-50' },
+  research: { label: 'Research', Icon: Globe, color: 'text-sky-600 bg-sky-50' },
   cv: { label: 'CV', Icon: FileText, color: 'text-emerald-600 bg-emerald-50' },
   general_chat: { label: 'Chat', Icon: MessageSquare, color: 'text-violet-600 bg-violet-50' },
 };
@@ -283,7 +283,7 @@ export default function HistoryPanel() {
         {detailLoading || !detail ? (
           <p className="text-xs text-slate-400 text-center py-4">Loading run…</p>
         ) : (
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 flex flex-col gap-3 overflow-y-auto min-h-0">
+          <div className="bg-gradient-to-b from-amber-50/80 to-white rounded-2xl border border-amber-200/70 shadow-md shadow-amber-100/60 p-4 flex flex-col gap-3 overflow-y-auto min-h-0">
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-bold text-slate-900 break-words">
@@ -318,7 +318,7 @@ export default function HistoryPanel() {
   return (
     <div className="flex flex-col gap-3 min-h-0 flex-1">
       <div className="flex items-start gap-2.5 shrink-0">
-        <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-amber-200">
           <History className="w-5 h-5" />
         </div>
         <div className="min-w-0 flex-1">
@@ -333,7 +333,7 @@ export default function HistoryPanel() {
           onClick={loadRuns}
           aria-label="Refresh history"
           title="Refresh"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 shrink-0"
+          className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 shrink-0"
         >
           <RefreshCw className="w-4 h-4" />
         </button>
@@ -347,7 +347,7 @@ export default function HistoryPanel() {
             onClick={() => setFilter(f.id)}
             className={`px-2 py-1 rounded-full text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
               filter === f.id
-                ? 'bg-indigo-600 text-white'
+                ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md shadow-amber-200'
                 : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
             }`}
           >
@@ -386,7 +386,7 @@ export default function HistoryPanel() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') openRun(run.id);
                 }}
-                className="group flex items-start gap-2 px-3 py-2.5 rounded-xl border bg-white border-slate-200/80 hover:border-indigo-200 hover:bg-indigo-50/40 cursor-pointer transition-colors"
+                className="group flex items-start gap-2 px-3 py-2.5 rounded-xl border bg-white border-slate-200/80 hover:border-amber-200 hover:bg-amber-50/40 cursor-pointer transition-colors"
               >
                 <div
                   className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${meta.color}`}

@@ -28,7 +28,7 @@ export default function Header({
         : 'bg-rose-500';
 
   return (
-    <header className="h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between select-none relative z-30 shadow-sm">
+    <header className="header-gradient h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between select-none relative z-30 shadow-sm">
       
       {/* Left: Brand & Sidebar Toggle */}
       <div className="flex items-center space-x-3.5">
@@ -43,16 +43,16 @@ export default function Header({
         </button>
 
         <div className="flex items-center space-x-2.5">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-indigo-700 flex items-center justify-center shadow-sm shadow-indigo-200 text-white font-bold">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 flex items-center justify-center shadow-md shadow-fuchsia-200 text-white font-bold">
             <ShieldCheck className="w-5 h-5" />
           </div>
 
           <div>
             <div className="flex items-center space-x-2">
               <span className="font-extrabold text-sm tracking-tight text-slate-900">
-                DocuMind<span className="text-indigo-600">.ai</span>
+                DocuMind<span className="text-gradient">.ai</span>
               </span>
-              <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/80">
+              <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white border border-transparent shadow-sm shadow-indigo-200">
                 Enterprise RAG
               </span>
               <span className="hidden md:inline-flex text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 items-center gap-1">
