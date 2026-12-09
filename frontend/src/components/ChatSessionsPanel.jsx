@@ -48,7 +48,7 @@ export default function ChatSessionsPanel({
       <button
         type="button"
         onClick={onNewSession}
-        className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 shrink-0"
+        className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-sm font-semibold shadow-md shadow-emerald-200 hover:from-emerald-600 hover:to-teal-600 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shrink-0"
       >
         <Plus className="w-4 h-4" />
         New chat
@@ -79,19 +79,19 @@ export default function ChatSessionsPanel({
                 }}
                 className={`group flex items-start gap-2 px-3 py-2.5 rounded-xl border cursor-pointer transition-colors ${
                   isActive
-                    ? 'bg-indigo-50 border-indigo-200'
-                    : 'bg-white border-slate-200/80 hover:border-indigo-200 hover:bg-indigo-50/40'
+                    ? 'bg-gradient-to-r from-emerald-50 to-teal-50 border-emerald-200'
+                    : 'bg-white border-slate-200/80 hover:border-emerald-200 hover:bg-emerald-50/40'
                 }`}
               >
                 <MessageSquare
                   className={`w-4 h-4 mt-0.5 shrink-0 ${
-                    isActive ? 'text-indigo-600' : 'text-slate-400'
+                    isActive ? 'text-emerald-600' : 'text-slate-400'
                   }`}
                 />
                 <div className="flex-1 min-w-0">
                   <p
                     className={`text-xs font-semibold truncate ${
-                      isActive ? 'text-indigo-800' : 'text-slate-700'
+                      isActive ? 'text-emerald-800' : 'text-slate-700'
                     }`}
                   >
                     {session.title || 'New chat'}

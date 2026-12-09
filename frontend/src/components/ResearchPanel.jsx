@@ -81,10 +81,10 @@ export default function ResearchPanel() {
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 flex flex-col gap-3.5">
+    <div className="bg-gradient-to-b from-sky-50/90 to-white rounded-2xl border border-sky-200/70 shadow-md shadow-sky-100/60 p-4 flex flex-col gap-3.5">
       {/* Header */}
       <div className="flex items-start gap-2.5">
-        <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-sky-200">
           <Globe className="w-5 h-5" />
         </div>
         <div className="min-w-0">
@@ -111,7 +111,7 @@ export default function ResearchPanel() {
           }}
           placeholder="e.g. Veracruz All Natural, Austin"
           disabled={stage === 'working'}
-          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:bg-slate-50"
+          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:bg-slate-50"
         />
         <input
           id="research-context"
@@ -120,7 +120,7 @@ export default function ResearchPanel() {
           onChange={(e) => setContext(e.target.value)}
           placeholder="Extra context (optional) — e.g. focus on prices and opening hours"
           disabled={stage === 'working'}
-          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:bg-slate-50"
+          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:bg-slate-50"
         />
       </div>
 
@@ -132,7 +132,7 @@ export default function ResearchPanel() {
             checked={background}
             onChange={(e) => setBackground(e.target.checked)}
             disabled={stage === 'working'}
-            className="w-3.5 h-3.5 accent-indigo-600"
+            className="w-3.5 h-3.5 accent-sky-600"
           />
           Run in background
         </label>
@@ -140,7 +140,7 @@ export default function ResearchPanel() {
           type="button"
           onClick={handleSubmit}
           disabled={!query.trim() || stage === 'working'}
-          className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-xs font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-600 hover:to-cyan-600 disabled:bg-slate-300 text-white text-xs font-semibold shadow-md shadow-sky-200 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
         >
           {stage === 'working' ? (
             <>
@@ -158,7 +158,7 @@ export default function ResearchPanel() {
 
       {/* Live steps */}
       {stage === 'working' && steps.length > 0 && (
-        <div className="flex flex-col gap-1 p-3 rounded-xl bg-slate-50 border border-slate-100">
+        <div className="flex flex-col gap-1 p-3 rounded-xl bg-sky-50/70 border border-sky-100">
           {steps.map((step, i) => (
             <p key={i} className="text-xs text-slate-500 flex items-center gap-2">
               {i === steps.length - 1 ? (

@@ -45,9 +45,9 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
       >
         
         {/* Drawer Header */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/90 shrink-0">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-gradient-to-r from-indigo-50 via-violet-50 to-fuchsia-50 shrink-0">
           <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shadow-sm">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 flex items-center justify-center text-white shadow-md shadow-violet-200">
               <Layers className="w-4 h-4" />
             </div>
             <div>
@@ -81,12 +81,12 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
             sources.map((src, i) => (
               <div
                 key={src.chunk_id || i}
-                className="p-4 rounded-xl border border-slate-200/90 bg-slate-50/40 hover:bg-white hover:border-indigo-300 transition-all duration-150 shadow-sm group"
+                className="p-4 rounded-xl border border-slate-200/90 bg-slate-50/40 hover:bg-white hover:border-violet-300 transition-all duration-150 shadow-sm group"
               >
                 {/* Source Metadata Header */}
                 <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-200/70 text-xs">
                   <div className="flex items-center space-x-2">
-                    <span className="w-5 h-5 rounded-md bg-indigo-600 text-white flex items-center justify-center text-[10px] font-bold">
+                    <span className="w-5 h-5 rounded-md bg-gradient-to-br from-indigo-500 to-violet-500 text-white flex items-center justify-center text-[10px] font-bold shadow-sm shadow-violet-200">
                       {i + 1}
                     </span>
                     <span className="font-bold text-slate-800">

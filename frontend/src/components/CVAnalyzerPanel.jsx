@@ -93,7 +93,7 @@ function ScoreRing({ score }) {
 
 function CategoryBar({ label, value }) {
   const color =
-    value >= 75 ? 'bg-emerald-500' : value >= 55 ? 'bg-indigo-500' : value >= 40 ? 'bg-amber-500' : 'bg-rose-500';
+    value >= 75 ? 'bg-emerald-500' : value >= 55 ? 'bg-violet-500' : value >= 40 ? 'bg-amber-500' : 'bg-rose-500';
   return (
     <div className="flex items-center gap-3">
       <span className="w-36 text-xs font-medium text-slate-600 shrink-0">{label}</span>
@@ -216,9 +216,9 @@ export default function CVAnalyzerPanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="rounded-2xl border border-fuchsia-200/80 bg-gradient-to-b from-fuchsia-50/80 to-white p-4 shadow-md shadow-fuchsia-100/60">
         <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 rounded-lg bg-indigo-50 p-2 text-indigo-600">
+          <div className="mt-0.5 rounded-lg bg-gradient-to-br from-fuchsia-500 to-pink-500 p-2 text-white shadow-md shadow-fuchsia-200">
             <FileText className="h-5 w-5" />
           </div>
           <div>
@@ -249,7 +249,7 @@ export default function CVAnalyzerPanel() {
             pickFile(e.dataTransfer.files?.[0]);
           }}
           className={`mt-3 flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${
-            dragOver ? 'border-indigo-400 bg-indigo-50/60' : 'border-slate-300 bg-slate-50 hover:border-indigo-300'
+            dragOver ? 'border-fuchsia-400 bg-fuchsia-50/60' : 'border-slate-300 bg-slate-50 hover:border-fuchsia-300'
           }`}
         >
           <Upload className="h-6 w-6 text-slate-400" />
@@ -271,7 +271,7 @@ export default function CVAnalyzerPanel() {
             type="button"
             onClick={handleAnalyze}
             disabled={!file || stage === 'analyzing'}
-            className="flex-1 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            className="flex-1 rounded-xl bg-gradient-to-r from-fuchsia-500 to-pink-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-fuchsia-200 transition-all hover:from-fuchsia-600 hover:to-pink-600 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             {stage === 'analyzing' ? (
               <span className="inline-flex items-center gap-2">
@@ -337,15 +337,15 @@ export default function CVAnalyzerPanel() {
 
           {/* Top 3 fixes */}
           {report.top_fixes?.length > 0 && (
-            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4 shadow-sm">
+            <div className="rounded-2xl border border-fuchsia-200 bg-fuchsia-50/60 p-4 shadow-sm">
               <div className="flex items-center gap-2">
-                <Target className="h-4 w-4 text-indigo-600" />
+                <Target className="h-4 w-4 text-fuchsia-600" />
                 <h4 className="text-sm font-semibold text-slate-800">Top 3 fixes — start here</h4>
               </div>
               <ol className="mt-2.5 flex flex-col gap-2">
                 {report.top_fixes.map((fix, i) => (
                   <li key={i} className="flex items-start gap-2.5 text-xs leading-relaxed text-slate-700">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-fuchsia-500 to-pink-500 text-[11px] font-bold text-white shadow-sm shadow-fuchsia-200">
                       {i + 1}
                     </span>
                     <span>{fix}</span>
@@ -506,7 +506,7 @@ export default function CVAnalyzerPanel() {
             <button
               onClick={handleMatch}
               disabled={matchStage === 'matching' || jobDescription.trim().length < 30}
-              className="mt-2 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-2 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-fuchsia-500 to-pink-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-fuchsia-200 hover:from-fuchsia-600 hover:to-pink-600 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {matchStage === 'matching' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -524,7 +524,7 @@ export default function CVAnalyzerPanel() {
             {matchStage === 'done' && matchReport && (
               <div className="mt-4 flex flex-col gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-16 w-16 shrink-0 flex-col items-center justify-center rounded-full border-4 border-indigo-500">
+                  <div className="flex h-16 w-16 shrink-0 flex-col items-center justify-center rounded-full border-4 border-fuchsia-500">
                     <span className="text-xl font-bold text-slate-800">{matchReport.match_score}</span>
                     <span className="text-[9px] font-medium text-slate-500">match</span>
                   </div>
@@ -614,7 +614,7 @@ export default function CVAnalyzerPanel() {
             <button
               onClick={handleDownloadRebuilt}
               disabled={rebuildStage === 'rebuilding'}
-              className="mt-3 inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-3 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-emerald-200 hover:from-emerald-600 hover:to-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {rebuildStage === 'rebuilding' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

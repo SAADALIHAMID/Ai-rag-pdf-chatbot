@@ -101,7 +101,7 @@ export default function SummaryPanel({ doc, onClose }) {
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-3 shrink-0">
           <div className="flex items-start space-x-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-violet-200">
               <Sparkles className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -192,7 +192,7 @@ export default function SummaryPanel({ doc, onClose }) {
             </div>
           ) : !summary ? (
             <div className="text-center py-12">
-              <Sparkles className="w-8 h-8 mx-auto mb-3 text-indigo-300" />
+              <Sparkles className="w-8 h-8 mx-auto mb-3 text-violet-300" />
               <p className="text-sm font-semibold text-slate-700">No summary yet</p>
               <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto leading-relaxed">
                 Generate a short, concise summary of this document. It is saved, so the next time it loads instantly.
@@ -200,7 +200,7 @@ export default function SummaryPanel({ doc, onClose }) {
               <button
                 type="button"
                 onClick={handleGenerate}
-                className="mt-4 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className="mt-4 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-600 hover:to-violet-600 text-white text-xs font-semibold shadow-md shadow-violet-200 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
               >
                 Generate Summary
               </button>

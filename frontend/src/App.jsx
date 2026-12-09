@@ -134,7 +134,7 @@ export default function App() {
     : null;
 
   return (
-    <div className="h-screen w-screen bg-slate-50 text-slate-900 flex flex-col overflow-hidden relative font-sans bg-grid-pattern selection:bg-indigo-500 selection:text-white">
+    <div className="h-screen w-screen app-shell text-slate-900 flex flex-col overflow-hidden relative font-sans bg-grid-pattern selection:bg-indigo-500 selection:text-white">
       
       {/* Ambient Top Glow Atmosphere */}
       <div className="ambient-glow" />
@@ -174,14 +174,15 @@ export default function App() {
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
-          {/* Sidebar tab switcher: Documents | Research | CV Analyzer | Chats | History */}
-          <div className="flex rounded-xl bg-slate-200/70 p-1 shrink-0" role="tablist" aria-label="Sidebar">
+          {/* Sidebar tab switcher: Documents | Research | CV Analyzer | Chats | History
+              — each tab has its own accent gradient when active. */}
+          <div className="flex rounded-xl bg-white/85 backdrop-blur border border-slate-200/70 shadow-sm p-1 shrink-0" role="tablist" aria-label="Sidebar">
             {[
-              { id: 'documents', label: 'Documents' },
-              { id: 'research', label: 'Research' },
-              { id: 'cv', label: 'CV Analyzer' },
-              { id: 'chats', label: 'Chats' },
-              { id: 'history', label: 'History' },
+              { id: 'documents', label: 'Documents', active: 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-md shadow-indigo-200' },
+              { id: 'research', label: 'Research', active: 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow-md shadow-sky-200' },
+              { id: 'cv', label: 'CV Analyzer', active: 'bg-gradient-to-r from-fuchsia-500 to-pink-500 text-white shadow-md shadow-fuchsia-200' },
+              { id: 'chats', label: 'Chats', active: 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-md shadow-emerald-200' },
+              { id: 'history', label: 'History', active: 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md shadow-amber-200' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -189,10 +190,10 @@ export default function App() {
                 role="tab"
                 aria-selected={sidebarTab === tab.id}
                 onClick={() => setSidebarTab(tab.id)}
-                className={`flex-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                className={`flex-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   sidebarTab === tab.id
-                    ? 'bg-white text-indigo-700 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-700'
+                    ? tab.active
+                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100/80'
                 }`}
               >
                 {tab.label}
@@ -228,7 +229,7 @@ export default function App() {
         </aside>
 
         {/* Center/Right Column: Fact-Grounding Chat Interface */}
-        <main className="flex-1 flex flex-col min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden relative">
+        <main className="main-card flex-1 flex flex-col min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-lg shadow-indigo-100/70 overflow-hidden relative">
           <ChatWindow
             activeDoc={activeDoc}
             activeDocName={activeDocObj?.filename || 'Uploaded Document'}

@@ -444,7 +444,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
     <div className="h-full flex flex-col bg-white">
       
       {/* 1. Context Status Sub-Header */}
-      <div className="h-11 px-4 sm:px-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/60 text-xs shrink-0 select-none">
+      <div className="h-11 px-4 sm:px-6 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-indigo-50 via-violet-50 to-fuchsia-50 text-xs shrink-0 select-none">
         <div className="flex items-center space-x-2 text-slate-600 truncate pr-2">
           <BookOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
           <span className="text-slate-400 font-medium">Active Knowledge Context:</span>
@@ -541,7 +541,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
         {messages.length === 1 && (
           <div className="max-w-3xl mx-auto my-6 space-y-6">
             <div className="text-center space-y-2">
-              <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 border border-indigo-100 flex items-center justify-center mx-auto shadow-sm">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-white flex items-center justify-center mx-auto shadow-md shadow-violet-200">
                 <Sparkles className="w-5 h-5" />
               </div>
               <h3 className="text-base font-bold text-slate-900 tracking-tight">
@@ -559,11 +559,11 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
                   type="button"
                   onClick={() => handleSend(card.prompt)}
                   aria-label={`${card.title}: ${card.prompt}`}
-                  className="p-4 rounded-xl border border-slate-200/90 bg-white hover:bg-indigo-50/30 hover:border-indigo-400 transition-all duration-200 shadow-sm group flex flex-col justify-between text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  className="p-4 rounded-xl border border-slate-200/90 bg-white hover:bg-violet-50/50 hover:border-violet-400 transition-all duration-200 shadow-sm group flex flex-col justify-between text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   <div className="flex items-start justify-between mb-2">
                     <span className="text-base">{card.icon}</span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-semibold group-hover:bg-indigo-100 group-hover:text-indigo-700 transition-colors">
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-semibold group-hover:bg-violet-100 group-hover:text-violet-700 transition-colors">
                       {card.badge}
                     </span>
                   </div>
@@ -598,8 +598,8 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
         <div className="max-w-4xl mx-auto">
           <div className={`relative flex items-center bg-slate-50 border rounded-2xl transition-all duration-200 ${
             isListening
-              ? 'border-indigo-500 ring-4 ring-indigo-50 bg-indigo-50/40'
-              : 'border-slate-300/90 focus-within:border-indigo-500 focus-within:ring-4 focus-within:ring-indigo-50 focus-within:bg-white shadow-sm'
+              ? 'border-indigo-500 ring-4 ring-violet-100 bg-indigo-50/40'
+              : 'border-slate-300/90 focus-within:border-violet-500 focus-within:ring-4 focus-within:ring-violet-100 focus-within:bg-white shadow-sm'
           }`}>
 
             {/* Input field */}
@@ -639,9 +639,9 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
                 onClick={() => handleSend()}
                 disabled={!inputQuery.trim() || isStreaming}
                 aria-label="Send question"
-                className={`p-2 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                className={`p-2 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                   inputQuery.trim() && !isStreaming
-                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
+                    ? 'bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 hover:from-indigo-600 hover:via-violet-600 hover:to-fuchsia-600 text-white shadow-md shadow-violet-200'
                     : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                 }`}
               >

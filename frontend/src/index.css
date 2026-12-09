@@ -24,15 +24,25 @@
   }
 }
 
-/* Light Crisp Grid Pattern */
+/* Soft pastel page wash — indigo, fuchsia and amber tints, still light
+   enough for dark slate text everywhere. Applied to the app root. */
+.app-shell {
+  background:
+    radial-gradient(900px 480px at 12% -10%, rgba(99, 102, 241, 0.14) 0%, transparent 60%),
+    radial-gradient(800px 420px at 95% 0%, rgba(217, 70, 239, 0.10) 0%, transparent 55%),
+    radial-gradient(700px 500px at 50% 115%, rgba(245, 158, 11, 0.10) 0%, transparent 60%),
+    #f8fafc;
+}
+
+/* Light Crisp Grid Pattern — violet-tinted grid */
 .bg-grid-pattern {
   background-size: 28px 28px;
   background-image: 
-    linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+    linear-gradient(to right, rgba(99, 102, 241, 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(99, 102, 241, 0.07) 1px, transparent 1px);
 }
 
-/* Crisp Ambient Mesh */
+/* Crisp Ambient Mesh — multi-hue (indigo, fuchsia, sky) */
 .ambient-glow {
   position: absolute;
   top: -120px;
@@ -40,10 +50,53 @@
   transform: translateX(-50%);
   width: 1000px;
   height: 400px;
-  background: radial-gradient(circle, rgba(99, 102, 241, 0.08) 0%, rgba(14, 165, 233, 0.04) 40%, transparent 70%);
+  background:
+    radial-gradient(420px 200px at 30% 40%, rgba(99, 102, 241, 0.14) 0%, transparent 70%),
+    radial-gradient(380px 200px at 68% 45%, rgba(217, 70, 239, 0.10) 0%, transparent 70%),
+    radial-gradient(320px 180px at 50% 60%, rgba(14, 165, 233, 0.08) 0%, transparent 70%);
   pointer-events: none;
   filter: blur(60px);
   z-index: 0;
+}
+
+/* Gradient hairline under the header (indigo → fuchsia → amber) */
+.header-gradient {
+  position: relative;
+}
+.header-gradient::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: linear-gradient(90deg, #6366f1 0%, #a855f7 38%, #ec4899 62%, #f59e0b 100%);
+  pointer-events: none;
+}
+
+/* Gradient brand text (indigo → violet → fuchsia) */
+.text-gradient {
+  background: linear-gradient(90deg, #4f46e5 0%, #9333ea 55%, #db2777 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Main chat card — thin gradient strip across the top edge */
+.main-card {
+  position: relative;
+}
+.main-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 1rem 1rem 0 0;
+  background: linear-gradient(90deg, #6366f1 0%, #a855f7 35%, #ec4899 65%, #f59e0b 100%);
+  pointer-events: none;
+  z-index: 5;
 }
 
 /* Custom Smooth Scrollbar */
