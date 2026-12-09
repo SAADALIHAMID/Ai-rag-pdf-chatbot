@@ -811,7 +811,15 @@ async def send_chat_session_message(session_id: str, request: ChatMessageRequest
             has_docs = bool(request.doc_id) or bool(
                 await asyncio.to_thread(vector_store.get_all_documents)
             )
-            classification = await asyncio.to_thread(_classify, message, has_docs)
+            # The attached document goes into the classification too:
+            # without it the router cannot tell a document question
+            # from a general one and misroutes it to general chat.
+            classification = await asyncio.to_thread(
+                _classify,
+                message,
+                has_docs,
+                [request.doc_id] if request.doc_id else None,
+            )
             intent = classification.get("intent", "general_chat")
             yield {"event": "intent", "data": json.dumps({"intent": intent})}
             if intent == "general_chat":

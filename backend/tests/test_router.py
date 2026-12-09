@@ -364,3 +364,123 @@ def test_run_agent_stream_research_path(monkeypatch):
     assert "Veracruz" in result["answer"]
     # The research node's own step text streams through.
     assert any("Searching" in e["step"] for e in steps)
+
+
+# ---------------------------------------------------------------------------
+# Doc Q&A routing (Blocker 1, job-ready audit 9 Dec 2026):
+# a question asked with a document open is a document question; a
+# question asked with no document open is an outside question.
+# Proven failure: "What is the population of Testville?" with the
+# Testville PDF attached was answered from the web about Test Valley,
+# England (131,200) instead of the document (42,000).
+# ---------------------------------------------------------------------------
+
+TESTVILLE_CHUNK = {
+    "chunk_id": "c-testville",
+    "doc_id": "d1",
+    "filename": "testville-guide.pdf",
+    "page_number": 1,
+    "text": "Testville is a small town. Its population is 42,000 people.",
+    "score": 0.9,
+    "rerank_score": 0.9,
+}
+
+
+def _fake_complete_misroutes_doc_question(messages, max_tokens=1024, temperature=0.0):
+    """Simulate the production failure: the LLM alone, without doc
+    context, calls a plain document question general chat."""
+    system = "".join(m.get("content", "") for m in messages if m.get("role") == "system")
+    user = "".join(m.get("content", "") for m in messages if m.get("role") == "user")
+    if "route a user's message" in system:
+        if "research" in user.lower():
+            return json.dumps({"intent": "research"})
+        return json.dumps({"intent": "general_chat"})
+    if "verify factual claims" in system:
+        claims_block = user.split("--- CLAIMS ---")[-1]
+        claims = [
+            line.strip()[3:].strip()
+            for line in claims_block.strip().split("\n")
+            if re.match(r"^\d+\.\s", line.strip())
+        ]
+        verdicts = [
+            {
+                "claim": c,
+                "verdict": "supported",
+                "evidence": "Testville is a small town. Its population is 42,000 people.",
+            }
+            for c in claims
+        ]
+        return json.dumps(verdicts)
+    return "The population of Testville is 42,000 people."
+
+
+def test_classify_doc_attached_overrides_general_chat(monkeypatch):
+    """With a document attached, a natural question about it routes to
+    qa even when the LLM alone says general_chat."""
+    monkeypatch.setattr(llm_client, "complete", _fake_complete_misroutes_doc_question)
+    result = router_mod._classify(
+        "What is the population of Testville?", True, doc_ids=["d1"]
+    )
+    assert result["intent"] == "qa"
+
+
+def test_classify_doc_filename_reaches_router_prompt(monkeypatch):
+    """The attached document's name is visible in the router prompt,
+    so the LLM itself can tell a document question apart."""
+    seen = {}
+
+    def spy_complete(messages, max_tokens=1024, temperature=0.0):
+        for m in messages:
+            if m.get("role") == "system":
+                seen["system"] = m.get("content", "")
+        return json.dumps({"intent": "qa"})
+
+    monkeypatch.setattr(llm_client, "complete", spy_complete)
+    monkeypatch.setattr(
+        router_mod.vector_store,
+        "get_all_documents",
+        lambda: [{"doc_id": "d1", "filename": "testville-guide.pdf"}],
+    )
+    router_mod._classify("What is the population of Testville?", True, doc_ids=["d1"])
+    assert "testville-guide.pdf" in seen["system"]
+
+
+def test_classify_no_doc_keeps_outside_answer(monkeypatch):
+    """With NO document attached, a general question stays general
+    chat — the fix must not force everything to qa."""
+    monkeypatch.setattr(llm_client, "complete", _fake_complete_misroutes_doc_question)
+    assert (
+        router_mod._classify("What is the capital of France?", False)["intent"]
+        == "general_chat"
+    )
+    # An explicit web-research request is honoured even with a doc open.
+    assert (
+        router_mod._classify("Research the latest Mars rover news", True, doc_ids=["d1"])[
+            "intent"
+        ]
+        == "research"
+    )
+    # A question about the assistant itself stays general chat too.
+    assert (
+        router_mod._classify("how many agents do you have", True, doc_ids=["d1"])[
+            "intent"
+        ]
+        == "general_chat"
+    )
+
+
+def test_run_agent_doc_question_answers_from_document(monkeypatch):
+    """End to end: doc attached + natural question -> qa intent and the
+    document's answer (42,000), not a web answer."""
+    _mock_retrieval(monkeypatch, chunks=[TESTVILLE_CHUNK])
+    monkeypatch.setattr(llm_client, "complete", _fake_complete_misroutes_doc_question)
+    monkeypatch.setattr(
+        router_mod.vector_store,
+        "get_all_documents",
+        lambda: [{"doc_id": "d1", "filename": "testville-guide.pdf"}],
+    )
+    result = router_mod.run_agent(
+        "What is the population of Testville?", doc_ids=["d1"]
+    )
+    assert result["intent"] == "qa"
+    assert "42,000" in result["answer"]

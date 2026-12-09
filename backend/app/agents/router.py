@@ -112,6 +112,58 @@ _META_PATTERNS = (
 )
 
 
+# Phrases that mean the user explicitly wants live web facts, even
+# when a document is open (Saad's rule, 9 Dec 2026: an outside question
+# gets an outside answer; a document question gets a document answer).
+_EXPLICIT_WEB_PATTERNS = (
+    "research",
+    "search the web",
+    "find out",
+    "look up",
+    "what is the latest",
+    "latest news",
+)
+
+# Appended to the router prompt when a document is attached to the
+# message, so the LLM can see the attachment it otherwise cannot.
+_DOC_CONTEXT_SUFFIX = (
+    "\n\nContext: the user has this document open in the chat: {names}. "
+    "A question that could be about that document is 'qa' (or 'summary' / "
+    "'compare' when asked). Only choose 'general_chat' or 'research' when "
+    "the question is clearly NOT about the attached document — a greeting, "
+    "a question about the assistant itself, or an explicit request for "
+    "live web facts."
+)
+
+
+def _is_meta_question(question: str) -> bool:
+    """Greeting / question about the assistant itself — general chat
+    even when a document is open."""
+    text = (question or "").lower()
+    return any(pattern in text for pattern in _META_PATTERNS)
+
+
+def _explicit_web_request(question: str) -> bool:
+    """The user explicitly asks for live web facts."""
+    text = (question or "").lower()
+    return any(pattern in text for pattern in _EXPLICIT_WEB_PATTERNS)
+
+
+def _attached_doc_names(doc_ids: Optional[List[str]]) -> List[str]:
+    """Filenames of the attached documents (fall back to the raw id
+    when the document is not in the index)."""
+    if not doc_ids:
+        return []
+    try:
+        known = {
+            d.get("doc_id"): d.get("filename")
+            for d in vector_store.get_all_documents()
+        }
+    except Exception:
+        known = {}
+    return [known.get(doc_id) or doc_id for doc_id in doc_ids]
+
+
 def _heuristic_intent(question: str, has_docs: bool) -> str:
     """Plain fallback when the LLM classification fails."""
     text = (question or "").lower()
@@ -138,12 +190,28 @@ def _heuristic_intent(question: str, has_docs: bool) -> str:
     return "research"
 
 
-def _classify(question: str, has_docs: bool) -> Dict[str, Any]:
-    """LLM classification with a heuristic fallback."""
+def _classify(
+    question: str,
+    has_docs: bool,
+    doc_ids: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """LLM classification with a heuristic fallback.
+
+    ``doc_ids`` are the documents attached to this message (the Chats
+    tab sends the active document). The LLM cannot see the attachment,
+    so the attached filenames go into the prompt — and a deterministic
+    guard forces ``qa`` when a document is attached and the question is
+    not clearly about something else. Without an attached document the
+    behaviour is unchanged: general questions stay general_chat / web.
+    """
+    doc_names = _attached_doc_names(doc_ids)
+    system_prompt = ROUTER_SYSTEM_PROMPT
+    if doc_names:
+        system_prompt += _DOC_CONTEXT_SUFFIX.format(names=", ".join(doc_names))
     try:
         raw = llm_client.complete(
             messages=[
-                {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": question},
             ],
             max_tokens=256,
@@ -156,6 +224,20 @@ def _classify(question: str, has_docs: bool) -> Dict[str, Any]:
         data = json.loads(text[start : end + 1]) if start != -1 and end > start else {}
         intent = str(data.get("intent", "")).strip().lower()
         if intent in INTENTS:
+            # A question asked with a document open is a document
+            # question. The LLM alone misroutes plain questions to
+            # general chat or web research (e.g. "What is the population
+            # of Testville?" answered from the web about Test Valley,
+            # England). Override unless the question is clearly not
+            # about the attached document.
+            if (
+                doc_names
+                and intent in ("general_chat", "research")
+                and not _is_greeting(question)
+                and not _is_meta_question(question)
+                and not _explicit_web_request(question)
+            ):
+                intent = "qa"
             return {"intent": intent}
     except Exception as e:
         logger.warning(f"Router classification failed, using heuristics: {e}")
@@ -175,7 +257,7 @@ def router_node(state: AgentState) -> Dict[str, Any]:
     question = state.get("question", "")
     doc_ids = state.get("doc_ids") or []
     has_docs = bool(doc_ids) or bool(vector_store.get_all_documents())
-    result = _classify(question, has_docs)
+    result = _classify(question, has_docs, doc_ids=doc_ids)
     intent = result["intent"]
     label = {
         "qa": "document Q&A",

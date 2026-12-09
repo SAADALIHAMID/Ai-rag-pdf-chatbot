@@ -285,7 +285,7 @@ def test_session_endpoints_crud(monkeypatch, tmp_path):
 def test_session_message_streams_and_saves(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite:///{tmp_path}/sse.db")
     monkeypatch.setattr(
-        main_mod, "_classify", lambda q, has_docs: {"intent": "general_chat"}
+        main_mod, "_classify", lambda q, has_docs, doc_ids=None: {"intent": "general_chat"}
     )
 
     async def fake_stream(question, history=None):
@@ -392,7 +392,7 @@ def test_session_message_agent_path_streams_steps(monkeypatch, tmp_path):
     finished answer — the parallel-chat fix, server side."""
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite:///{tmp_path}/agent.db")
     monkeypatch.setattr(
-        main_mod, "_classify", lambda q, has_docs: {"intent": "research"}
+        main_mod, "_classify", lambda q, has_docs, doc_ids=None: {"intent": "research"}
     )
 
     async def fake_agent_stream(question, doc_ids=None, history=None):
@@ -433,7 +433,7 @@ def test_session_message_agent_timeout(monkeypatch, tmp_path):
     forever — and saves no assistant message."""
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite:///{tmp_path}/agent_timeout.db")
     monkeypatch.setattr(
-        main_mod, "_classify", lambda q, has_docs: {"intent": "research"}
+        main_mod, "_classify", lambda q, has_docs, doc_ids=None: {"intent": "research"}
     )
     monkeypatch.setattr(main_mod, "AGENT_RUN_TIMEOUT_SECONDS", 0.05)
 
