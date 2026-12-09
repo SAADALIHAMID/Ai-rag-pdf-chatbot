@@ -59,7 +59,12 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
   ]);
 
   const [inputQuery, setInputQuery] = useState('');
-  const [isStreaming, setIsStreaming] = useState(false);
+  // Parallel chats: the input is NEVER locked while an answer is
+  // generating. Each sent message starts its own request and gets its
+  // own assistant bubble with its own streaming state, so the user can
+  // ask a follow-up while the previous answer is still running.
+  // (Previously a single `isStreaming` flag disabled the input and the
+  // send button until the answer finished — the "can't type" bug.)
   // Agent mode (Phase 4): one main agent routes the question to the
   // right specialist (document Q&A, summary, web research,
   // compare) and fact-checks the answer before replying.
@@ -84,7 +89,30 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, isStreaming]);
+  }, [messages]);
+
+  // Session creation, shared by parallel sends: the first send creates
+  // the session; a second send while that is still in flight waits for
+  // the same creation instead of opening a second session.
+  const sessionPromiseRef = useRef(null);
+  const ensureSession = async () => {
+    if (sessionIdRef.current) return sessionIdRef.current;
+    if (!sessionPromiseRef.current) {
+      sessionPromiseRef.current = createChatSession()
+        .then((created) => {
+          sessionIdRef.current = created.id;
+          sessionOwnedRef.current = true;
+          setSessionId(created.id);
+          if (onSessionActivity) onSessionActivity(created.id);
+          return created.id;
+        })
+        .catch((err) => {
+          sessionPromiseRef.current = null;
+          throw err;
+        });
+    }
+    return sessionPromiseRef.current;
+  };
 
   // A session was selected in the sidebar (or cleared): load its saved
   // history — unless this window already owns it.
@@ -205,7 +233,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
 
   const handleSend = async (overrideQuery) => {
     const queryToSend = (overrideQuery || inputQuery).trim();
-    if (!queryToSend || isStreaming) return;
+    if (!queryToSend) return;
 
     setInputQuery('');
 
@@ -237,8 +265,6 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
       }
     ]);
 
-    setIsStreaming(true);
-
     // Token rendering is flushed through requestAnimationFrame: one state
     // update per animation frame at most, so tokens visibly stream in
     // word-by-word instead of arriving in one batched jump.
@@ -262,54 +288,65 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
 
     try {
       if (agentMode) {
-        // Agent-mode chats run in a saved session: create one on the
-        // first message, then stream the answer token by token. The
-        // server routes every question (general chat, documents,
-        // research, compare) and saves both messages.
-        let sid = sessionId;
-        if (!sid) {
-          try {
-            const created = await createChatSession();
-            sid = created.id;
-            sessionIdRef.current = sid;
-            sessionOwnedRef.current = true;
-            setSessionId(sid);
-            if (onSessionActivity) onSessionActivity(sid);
-          } catch (e) {
-            // Creating the session failed — fall back to the plain
-            // agent endpoint (no history saved) instead of failing.
-            console.error('Create chat session failed:', e);
-            const result = await agentChat(queryToSend, activeDoc);
-            cancelAnimationFrame(rafId);
-            rafId = 0;
-            setIsStreaming(false);
-            setMessages((prev) =>
-              prev.map((msg) =>
-                msg.id === assistantMessageId
-                  ? {
-                      ...msg,
-                      content: result.answer || '',
-                      sources: result.sources || [],
-                      agentSteps: result.steps || [],
-                      verification: result.verification || null,
-                      intent: result.intent || null,
-                      isStreaming: false,
-                      status: 'done',
-                    }
-                  : msg
-              )
-            );
-            if (isAutoVoiceEnabled && result.answer) {
-              voiceEngine.speakText(result.answer);
-            }
-            return;
+        // Agent-mode chats run in a saved session. ensureSession()
+        // creates it on the first message; a parallel send waits for
+        // the same creation instead of opening a second session.
+        let sid;
+        try {
+          sid = await ensureSession();
+        } catch (e) {
+          // Creating the session failed — fall back to the plain
+          // agent endpoint (no history saved) instead of failing.
+          console.error('Create chat session failed:', e);
+          const result = await agentChat(queryToSend, activeDoc);
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === assistantMessageId
+                ? {
+                    ...msg,
+                    content: result.answer || '',
+                    sources: result.sources || [],
+                    agentSteps: result.steps || [],
+                    verification: result.verification || null,
+                    intent: result.intent || null,
+                    isStreaming: false,
+                    status: 'done',
+                  }
+                : msg
+            )
+          );
+          if (isAutoVoiceEnabled && result.answer) {
+            voiceEngine.speakText(result.answer);
           }
+          return;
         }
         let intent = null;
         let streamError = null;
         await streamSessionMessage(sid, queryToSend, activeDoc, {
           onIntent: (value) => {
             intent = value;
+          },
+          // Live agent progress: each step updates this bubble's
+          // status line and grows its step timeline (shown under
+          // the finished answer), without touching other bubbles.
+          onStep: (stepText, node) => {
+            if (!stepText) return;
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMessageId
+                  ? {
+                      ...msg,
+                      statusText: stepText,
+                      agentSteps: [
+                        ...(msg.agentSteps || []),
+                        { node: node || 'agent', message: stepText },
+                      ],
+                    }
+                  : msg
+              )
+            );
           },
           onToken: (token) => {
             accumulatedAnswer += token;
@@ -318,7 +355,6 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
           onDone: ({ answer, intent: doneIntent }) => {
             cancelAnimationFrame(rafId);
             rafId = 0;
-            setIsStreaming(false);
             setMessages((prev) =>
               prev.map((msg) =>
                 msg.id === assistantMessageId
@@ -356,7 +392,6 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
                 : msg
             )
           );
-          setIsStreaming(false);
         }
         return;
       }
@@ -387,7 +422,6 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
           // mark the answer complete.
           cancelAnimationFrame(rafId);
           rafId = 0;
-          setIsStreaming(false);
           setMessages((prev) =>
             prev.map((msg) =>
               msg.id === assistantMessageId
@@ -429,7 +463,6 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
             : msg
         )
       );
-      setIsStreaming(false);
     }
   };
 
@@ -611,7 +644,6 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
               onKeyDown={handleKeyDown}
               placeholder={isListening ? "Listening... speak now" : agentMode ? "Ask anything — documents, summaries, web research…" : `Ask any question about ${activeDocName}...`}
               aria-label={agentMode ? 'Ask the main agent anything' : `Ask any question about ${activeDocName}`}
-              disabled={isStreaming}
               className="w-full bg-transparent text-slate-800 placeholder-slate-400 text-xs sm:text-sm pl-4 pr-24 py-3.5 focus:outline-none resize-none max-h-32"
             />
 
@@ -637,10 +669,10 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
               <button
                 type="button"
                 onClick={() => handleSend()}
-                disabled={!inputQuery.trim() || isStreaming}
+                disabled={!inputQuery.trim()}
                 aria-label="Send question"
                 className={`p-2 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-                  inputQuery.trim() && !isStreaming
+                  inputQuery.trim()
                     ? 'bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 hover:from-indigo-600 hover:via-violet-600 hover:to-fuchsia-600 text-white shadow-md shadow-violet-200'
                     : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                 }`}

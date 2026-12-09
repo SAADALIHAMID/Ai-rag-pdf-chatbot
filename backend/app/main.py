@@ -23,7 +23,7 @@ from app.jobs import (
 from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse
 from app.agents.general_chat import stream_general_chat
 from app.agents.researcher import run_research
-from app.agents.router import _classify, run_agent
+from app.agents.router import _classify, run_agent, run_agent_stream
 from app.summarizer import (
     generate_summary,
     get_cached_summary,
@@ -64,6 +64,12 @@ MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024
 # CV Analyzer (Phase 5a): a CV is short, so the limit is lower than the
 # 20 MB document upload limit.
 CV_MAX_UPLOAD_SIZE_BYTES = 5 * 1024 * 1024
+
+# Agent chat (Phase 4): overall deadline for one agent run in the chat
+# session endpoint. A run that exceeds it ends with a clear error
+# instead of spinning forever (web research on obscure topics is the
+# slowest path: searches + page fetches + tool loops + fact-check).
+AGENT_RUN_TIMEOUT_SECONDS = 120
 
 
 def _safe_filename(filename: str) -> str:
@@ -813,13 +819,62 @@ async def send_chat_session_message(session_id: str, request: ChatMessageRequest
                     full_answer += token
                     yield {"event": "token", "data": json.dumps({"text": token})}
             else:
-                result = await asyncio.to_thread(
-                    run_agent,
+                # Agent intents stream live step events (router ->
+                # specialist -> fact-check -> synthesizer) instead of
+                # going silent until the whole graph finishes. Overall
+                # deadline so a hung run ends with a clear error
+                # instead of spinning forever.
+                agent_result = None
+                stream = run_agent_stream(
                     message,
                     [request.doc_id] if request.doc_id else None,
                     history,
                 )
-                full_answer = result.get("answer", "")
+                deadline = time.monotonic() + AGENT_RUN_TIMEOUT_SECONDS
+                try:
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise asyncio.TimeoutError()
+                        try:
+                            event = await asyncio.wait_for(
+                                stream.__anext__(), timeout=remaining
+                            )
+                        except StopAsyncIteration:
+                            break
+                        if event.get("type") == "step":
+                            yield {
+                                "event": "step",
+                                "data": json.dumps(
+                                    {
+                                        "step": event.get("step", ""),
+                                        "node": event.get("node", ""),
+                                    }
+                                ),
+                            }
+                        elif event.get("type") == "result":
+                            agent_result = event.get("result") or {}
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        f"Agent run timed out after {AGENT_RUN_TIMEOUT_SECONDS}s "
+                        f"for {message[:80]!r}"
+                    )
+                    yield {
+                        "event": "error",
+                        "data": json.dumps(
+                            {
+                                "error": (
+                                    "The agent took too long (over "
+                                    f"{AGENT_RUN_TIMEOUT_SECONDS} seconds). "
+                                    "Please try a shorter or simpler question."
+                                )
+                            }
+                        ),
+                    }
+                    return
+                finally:
+                    await stream.aclose()
+                full_answer = (agent_result or {}).get("answer", "")
                 # Stream the finished answer in chunks so the UI
                 # always receives tokens.
                 for i in range(0, len(full_answer), 200):

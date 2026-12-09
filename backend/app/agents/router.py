@@ -581,3 +581,117 @@ def run_agent(
             "notes": [],
         },
     }
+
+
+# Human-readable "next node started" labels, emitted when the router
+# picks a specialist (and when a specialist hands over to the
+# fact-checker / synthesizer). The graph edges are fixed, so these
+# labels describe real progress — never a guess about what is running.
+_START_LABELS = {
+    "qa": "Reading your documents for the answer…",
+    "summary": "Summarizing your document…",
+    "research": "Searching the live web for fresh facts…",
+    "compare": "Comparing your documents…",
+    "general_chat": "Drafting your answer…",
+}
+
+
+async def run_agent_stream(
+    question: str,
+    doc_ids: Optional[List[str]] = None,
+    history: Optional[List[Dict[str, str]]] = None,
+):
+    """Streaming twin of :func:`run_agent` — same graph, same nodes,
+    same result, but yields progress as it goes.
+
+    Yields ``{"type": "step", "node": ..., "step": ...}`` each time a
+    graph node finishes (the node's own step messages, plus a
+    "next node started" label derived from the fixed graph edges),
+    then a final ``{"type": "result", "result": {...}}`` with the exact
+    ``run_agent`` return shape. Sync nodes run in LangGraph's async
+    path, so the event loop stays free while a specialist works.
+    """
+    question = (question or "").strip()
+    if not question:
+        raise ValueError("Question cannot be empty.")
+    if _is_greeting(question):
+        greeting = {
+            "answer": (
+                "Hello! I am DocuMind's main agent. Ask me anything — a "
+                "question about your documents, a summary, or a web "
+                "research topic — and I will route it to the "
+                "right specialist and verify the answer before replying."
+            ),
+            "intent": "greeting",
+            "steps": [_step("router", "Greeting — answered directly.")],
+            "sources": [],
+            "verification": {
+                "checked": 0,
+                "supported": 0,
+                "removed": 0,
+                "status": "skipped — greeting",
+                "notes": [],
+            },
+        }
+        yield {"type": "step", "node": "router", "step": "Greeting — answered directly."}
+        yield {"type": "result", "result": greeting}
+        return
+    initial: AgentState = {
+        "question": question,
+        "doc_ids": list(doc_ids or []),
+        "history": list(history or []),
+        "chunks": [],
+        "web_results": [],
+        "steps": [],
+        "sources": [],
+    }
+    # Accumulate the final state from the per-node updates (the
+    # "updates" stream carries only each node's new fields; the list
+    # fields below are operator.add in AgentState, so extend them).
+    final_state: Dict[str, Any] = dict(initial)
+    async for chunk in _graph.astream(initial, stream_mode="updates"):
+        for node_name, update in (chunk or {}).items():
+            update = update or {}
+            for key, value in update.items():
+                if key in ("steps", "sources", "chunks", "web_results") and isinstance(
+                    value, list
+                ):
+                    final_state[key] = list(final_state.get(key) or []) + list(value)
+                else:
+                    final_state[key] = value
+            # The node's own step messages — real progress text.
+            for step in update.get("steps") or []:
+                message = step.get("message", "") if isinstance(step, dict) else str(step)
+                if message:
+                    yield {"type": "step", "node": node_name, "step": message}
+            # What starts next, from the fixed graph edges.
+            if node_name == "router":
+                label = _START_LABELS.get(final_state.get("intent"))
+                if label:
+                    yield {"type": "step", "node": "router", "step": label}
+            elif node_name in (
+                "qa_agent",
+                "summary_agent",
+                "research_agent",
+                "compare_agent",
+            ):
+                yield {"type": "step", "node": "fact_checker", "step": "Fact-checking the answer…"}
+            elif node_name in ("general_chat_agent", "fact_checker"):
+                yield {"type": "step", "node": "synthesizer", "step": "Writing the final answer…"}
+    yield {
+        "type": "result",
+        "result": {
+            "answer": final_state.get("answer") or final_state.get("draft") or "",
+            "intent": final_state.get("intent", "qa"),
+            "steps": final_state.get("steps") or [],
+            "sources": final_state.get("sources") or [],
+            "verification": final_state.get("verification")
+            or {
+                "checked": 0,
+                "supported": 0,
+                "removed": 0,
+                "status": "unchecked",
+                "notes": [],
+            },
+        },
+    }

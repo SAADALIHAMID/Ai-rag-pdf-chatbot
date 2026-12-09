@@ -423,13 +423,15 @@ export async function startResearchJob(query, context = null) {
 
 /**
  * Send a message in a session, streaming SSE events:
- * intent -> token (as the answer arrives) -> done. The server saves
+ * intent -> step (agent progress: router -> specialist -> fact-check)
+ * -> token (as the answer arrives) -> done. The server saves
  * the user message and the final assistant reply. Callbacks:
- * onIntent(intent), onToken(text), onDone({answer, intent}), onError(err).
+ * onIntent(intent), onStep(stepText, node), onToken(text),
+ * onDone({answer, intent}), onError(err).
  * Mirrors streamResearch's parsing (same SSE shape, same error rules).
  */
 export async function streamSessionMessage(sessionId, message, docId, callbacks = {}) {
-  const { onIntent, onToken, onDone, onError } = callbacks;
+  const { onIntent, onStep, onToken, onDone, onError } = callbacks;
   try {
     const response = await fetch(`${API_BASE}/chat/sessions/${sessionId}/message`, {
       method: "POST",
@@ -469,6 +471,7 @@ export async function streamSessionMessage(sessionId, message, docId, callbacks 
           try {
             const data = JSON.parse(rawData);
             if (currentEvent === "intent" && onIntent) onIntent(data.intent || "");
+            else if (currentEvent === "step" && onStep) onStep(data.step || "", data.node || "");
             else if (currentEvent === "token" && onToken) {
               fullAnswer += data.text || "";
               onToken(data.text || "");
