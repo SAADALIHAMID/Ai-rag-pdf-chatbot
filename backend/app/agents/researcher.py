@@ -45,6 +45,13 @@ logger = logging.getLogger(__name__)
 # The agent gets at most this many tool-calling rounds, and reads at most
 # RESEARCH_MAX_PAGES pages in total (config).
 MAX_TOOL_ROUNDS = 6
+# Total web searches in one run (the deterministic first search + the
+# LLM's follow-ups). A round can issue several searches, so the round
+# cap alone does not bound the work — without this a run can search
+# for 15+ minutes and never finish (the "Eiffel Tower height" run,
+# 9 Dec 2026 audit). When the budget is spent the tool loop stops and
+# the report is written from the evidence gathered so far.
+RESEARCH_MAX_SEARCHES = 8
 # Cap the evidence handed to the synthesis call so the prompt stays small.
 EVIDENCE_MAX_CHARS = 14000
 
@@ -306,6 +313,7 @@ async def run_research(
     # complete_with_tools below) instead of crashing. Any other error
     # (e.g. a missing GROQ_API_KEY) still propagates.
     tool_loop_failed = False
+    search_budget_exhausted = False
     for _round in range(MAX_TOOL_ROUNDS):
         try:
             reply = await asyncio.to_thread(
@@ -353,6 +361,23 @@ async def run_research(
         for call in tool_calls:
             name = call["name"]
             arguments = call["arguments"] or {}
+            if name == "web_search" and searches_done >= RESEARCH_MAX_SEARCHES:
+                # Search budget spent — stop the loop and write the
+                # report from the evidence gathered so far instead of
+                # searching forever.
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "content": (
+                            f"Search budget reached ({RESEARCH_MAX_SEARCHES} "
+                            "searches per research job). Use the evidence "
+                            "gathered so far and stop calling tools."
+                        ),
+                    }
+                )
+                search_budget_exhausted = True
+                break
             if name == "web_search":
                 searches_done += 1
                 q = str(arguments.get("query", "") or "").strip()
@@ -395,11 +420,18 @@ async def run_research(
                 {"role": "tool", "tool_call_id": call["id"], "content": result}
             )
 
+        if search_budget_exhausted:
+            break
+
     if tool_loop_failed and not evidence_parts:
         # The tool loop died and even the direct search found nothing —
         # there is nothing to report from. Plain English, never a raw
-        # Groq dump.
-        raise RuntimeError("The web search failed. Please try again.")
+        # Groq dump — and specific about what happened, not one generic
+        # "web search failed" that hides the cause (9 Dec 2026 audit).
+        raise RuntimeError(
+            "The web search returned no results and the research agent "
+            "could not continue. Please try a different topic."
+        )
 
     yield {"type": "step", "step": "Writing report…"}
     evidence = "\n\n".join(evidence_parts)

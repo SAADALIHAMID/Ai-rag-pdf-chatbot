@@ -130,7 +130,10 @@ def test_runs_api_crud(monkeypatch, tmp_path):
 
 def test_sse_research_creates_saved_run(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite:///{tmp_path}/sse.db")
-    monkeypatch.setattr(main_mod, "run_research", _fake_research_ok)
+    # The SSE endpoint drives run_research through the shared driver in
+    # app.jobs (which lazily imports it from app.agents.researcher),
+    # so the fake goes on the researcher module, not app.main.
+    monkeypatch.setattr(researcher_mod, "run_research", _fake_research_ok)
     with client.stream(
         "POST", "/api/research", json={"query": "restaurants"}
     ) as resp:

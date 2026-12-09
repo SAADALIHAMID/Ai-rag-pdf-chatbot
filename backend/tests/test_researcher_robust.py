@@ -157,7 +157,10 @@ def test_researcher_plain_error_when_direct_search_empty(monkeypatch):
     )
     with pytest.raises(RuntimeError) as excinfo:
         asyncio.run(_collect("restaurants"))
-    assert str(excinfo.value) == "The web search failed. Please try again."
+    assert str(excinfo.value) == (
+        "The web search returned no results and the research agent "
+        "could not continue. Please try a different topic."
+    )
     assert "failed_generation" not in str(excinfo.value)
     assert "Error code" not in str(excinfo.value)
 
@@ -315,11 +318,14 @@ def test_public_research_error_sanitizes_groq_dump():
         "\"web_search\"}}'}"
     )
     assert _public_research_error(Exception(raw)) == (
-        "The web search failed. Please try again."
+        "The research agent hit an error while searching. Please try again."
     )
     assert _public_research_error(Exception("something else broke")) == (
         "Research failed: something else broke"
     )
+    assert "rate limit" in _public_research_error(
+        Exception("Error code: 429 - rate limit exceeded")
+    ).lower()
 
 
 def test_research_endpoint_never_leaks_groq_dump(monkeypatch):
@@ -334,10 +340,13 @@ def test_research_endpoint_never_leaks_groq_dump(monkeypatch):
             "\"web_search\"}}'}"
         )
 
-    monkeypatch.setattr("app.main.run_research", _failing_research)
+    # The SSE endpoint drives run_research through the shared driver in
+    # app.jobs (which lazily imports it from app.agents.researcher),
+    # so the fake goes on the researcher module, not app.main.
+    monkeypatch.setattr("app.agents.researcher.run_research", _failing_research)
     resp = client.post("/api/research", json={"query": "restaurants"})
     assert resp.status_code == 200
     assert "event: error" in resp.text
-    assert "The web search failed. Please try again." in resp.text
+    assert "The research agent hit an error while searching. Please try again." in resp.text
     assert "failed_generation" not in resp.text
     assert "Error code" not in resp.text

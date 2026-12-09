@@ -15,14 +15,16 @@ from sse_starlette.sse import EventSourceResponse
 from app import store
 from app.config import settings
 from app.jobs import (
+    RESEARCH_RUN_TIMEOUT_SECONDS,
     public_research_error,
     research_summary,
+    research_timeout_message,
     run_research_job,
     start_background,
+    stream_research_events,
 )
 from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse
 from app.agents.general_chat import stream_general_chat
-from app.agents.researcher import run_research
 from app.agents.router import _classify, run_agent, run_agent_stream
 from app.summarizer import (
     generate_summary,
@@ -640,19 +642,28 @@ async def research_topic(request: ResearchRequest):
             },
         )
 
-    run = store.create_run(
-        "research",
-        query,
-        input_summary=(request.context or "").strip() or query,
-        status="processing",
-        stage="Searching the web",
-        progress=5,
-    )
-    run_id = run["id"]
-
     async def sse_research_generator():
+        # The run is created here, inside the generator — if the client
+        # goes away before the stream even starts, no run exists to
+        # get stuck in "processing".
+        run = store.create_run(
+            "research",
+            query,
+            input_summary=(request.context or "").strip() or query,
+            status="processing",
+            stage="Searching the web",
+            progress=5,
+        )
+        run_id = run["id"]
         try:
-            async for event in run_research(query, context=request.context):
+            # Shared driver with the background job: same events, same
+            # overall deadline (120s). A hung run ends with a clear
+            # error instead of streaming forever.
+            async for event in stream_research_events(
+                query,
+                context=request.context,
+                timeout_seconds=RESEARCH_RUN_TIMEOUT_SECONDS,
+            ):
                 if event.get("type") == "report":
                     report = event.get("report") or {}
                     try:
@@ -667,6 +678,16 @@ async def research_topic(request: ResearchRequest):
                     except Exception:
                         logger.debug("Research run recording failed", exc_info=True)
                 yield {"event": event.get("type", "step"), "data": json.dumps(event)}
+        except asyncio.TimeoutError:
+            logger.warning(
+                f"Research timed out after {RESEARCH_RUN_TIMEOUT_SECONDS}s for {query!r}"
+            )
+            message = research_timeout_message(RESEARCH_RUN_TIMEOUT_SECONDS)
+            try:
+                store.update_run(run_id, status="error", stage="Failed", error=message)
+            except Exception:
+                pass
+            yield {"event": "error", "data": json.dumps({"error": message})}
         except RuntimeError as e:
             # GROQ_API_KEY missing (llm_client raises RuntimeError).
             try:
@@ -683,6 +704,23 @@ async def research_topic(request: ResearchRequest):
             except Exception:
                 pass
             yield {"event": "error", "data": json.dumps({"error": _public_research_error(e)})}
+        finally:
+            # The client went away (or the generator was closed) before
+            # the run reached a terminal state: without this the run
+            # would sit in "processing" forever and the ResearchPanel
+            # would poll it forever. A finished/failed run is already
+            # terminal, so this only fires mid-run.
+            try:
+                current = store.get_run(run_id) or {}
+                if current.get("status") == "processing":
+                    store.update_run(
+                        run_id,
+                        status="error",
+                        stage="Failed",
+                        error="Research was cancelled before it finished. Please try again.",
+                    )
+            except Exception:
+                pass
 
     return EventSourceResponse(sse_research_generator())
 
