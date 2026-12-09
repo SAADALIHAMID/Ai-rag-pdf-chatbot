@@ -20,6 +20,33 @@ class UploadResponse(BaseModel):
     total_chunks: Optional[int] = 0
     message: str
 
+class WebsiteDetails(BaseModel):
+    """Structured details extracted from a scraped website."""
+    url: str
+    name: str = ""
+    description: str = ""
+    emails: List[str] = Field(default_factory=list)
+    phones: List[str] = Field(default_factory=list)
+    headings: List[str] = Field(default_factory=list)
+
+
+class WebsiteScrapeRequest(BaseModel):
+    url: str = Field(..., description="Public http(s) website URL to scrape")
+
+
+class WebsiteScrapeResponse(BaseModel):
+    task_id: str
+    doc_id: str
+    filename: str
+    cached: bool
+    status: str
+    total_pages: Optional[int] = 0
+    total_chunks: Optional[int] = 0
+    message: str
+    url: str
+    details: WebsiteDetails
+
+
 class ProgressUpdate(BaseModel):
     task_id: str
     doc_id: str

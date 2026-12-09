@@ -7,14 +7,24 @@ import {
   Database,
   Trash2,
   Sparkles,
+  Globe,
+  Link2,
 } from 'lucide-react';
-import { uploadDocument, deleteDocument } from '../services/api';
+import { uploadDocument, deleteDocument, scrapeWebsite } from '../services/api';
 
 export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc, documents, documentsLoading, onSummarize }) {
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [progressState, setProgressState] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
+  // Add from URL (website scraper): paste a site URL, the scraper
+  // service extracts name / description / emails / phones and the
+  // result is indexed as a document you can chat about.
+  const [urlInput, setUrlInput] = useState('');
+  const [isScraping, setIsScraping] = useState(false);
+  const [scrapeProgress, setScrapeProgress] = useState(null);
+  const [scrapeError, setScrapeError] = useState(null);
+  const [scrapeDetails, setScrapeDetails] = useState(null);
   // Two-step delete: first click arms the confirm, second click deletes.
   // Resets automatically so a stale armed state can't delete by accident.
   const [pendingDeleteId, setPendingDeleteId] = useState(null);
@@ -85,6 +95,43 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
       setProgressState(null);
     } finally {
       setIsUploading(false);
+    }
+  };
+
+  const handleScrapeUrl = async () => {
+    const url = urlInput.trim();
+    if (!url) {
+      setScrapeError('Please paste a website URL first.');
+      return;
+    }
+    setScrapeError(null);
+    setScrapeDetails(null);
+    setIsScraping(true);
+    setScrapeProgress({ progress: 5, status: 'starting', message: 'Asking the scraper service to read the website...' });
+    try {
+      const result = await scrapeWebsite(url, (update) => {
+        setScrapeProgress(update);
+      });
+      setScrapeProgress({
+        progress: 100,
+        status: 'completed',
+        message: 'Website indexed — you can chat about it now.',
+      });
+      if (result?.details) {
+        setScrapeDetails(result.details);
+      }
+      if (onUploadComplete) {
+        await onUploadComplete(result);
+      }
+      setTimeout(() => {
+        setScrapeProgress(null);
+      }, 3000);
+    } catch (err) {
+      console.error('Website scrape error:', err);
+      setScrapeError(err.message || 'Failed to scrape that website');
+      setScrapeProgress(null);
+    } finally {
+      setIsScraping(false);
     }
   };
 
@@ -227,6 +274,113 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
         )}
       </div>
 
+      {/* 1b. Add from URL — website scraper */}
+      <div className="bg-gradient-to-b from-sky-50/80 to-white rounded-2xl border border-sky-200/70 shadow-md shadow-sky-100/60 p-4 flex flex-col shrink-0">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center space-x-2">
+            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-sky-500 to-cyan-500 text-white flex items-center justify-center shadow-md shadow-sky-200">
+              <Globe className="w-4 h-4" />
+            </div>
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+              Add from URL
+            </h2>
+          </div>
+          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 border border-sky-200">
+            Website Scraper
+          </span>
+        </div>
+
+        <div className="flex gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              inputMode="url"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (!isScraping) handleScrapeUrl();
+                }
+              }}
+              placeholder="https://example.com"
+              aria-label="Website URL to scrape"
+              disabled={isScraping}
+              className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:border-sky-500 disabled:opacity-60"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleScrapeUrl}
+            disabled={isScraping}
+            className="shrink-0 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 text-white text-xs font-bold shadow-md shadow-sky-200 hover:from-sky-600 hover:to-cyan-600 transition-all disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 flex items-center gap-1.5"
+          >
+            {isScraping ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Globe className="w-3.5 h-3.5" />
+            )}
+            {isScraping ? 'Scraping...' : 'Scrape'}
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-500 mt-2">
+          The scraper reads the site&apos;s name, description, emails and phone numbers — then it becomes a document you can ask questions about.
+        </p>
+
+        {scrapeProgress && (
+          <div className="mt-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <div className="flex items-center justify-between text-[11px] mb-1.5 font-medium">
+              <span className="text-slate-700 truncate pr-2 font-medium">
+                {scrapeProgress.message || 'Scraping website...'}
+              </span>
+              <span className="font-mono text-sky-600 font-bold shrink-0">
+                {scrapeProgress.progress || 0}%
+              </span>
+            </div>
+            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+              <div
+                className="bg-gradient-to-r from-sky-500 via-cyan-500 to-teal-500 h-1.5 rounded-full transition-all duration-300"
+                style={{ width: `${scrapeProgress.progress || 5}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {scrapeError && (
+          <div className="mt-3 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="font-medium">{scrapeError}</span>
+          </div>
+        )}
+
+        {scrapeDetails && (
+          <div className="mt-3 p-3 rounded-xl bg-sky-50/70 border border-sky-200 text-xs space-y-1.5">
+            <p className="font-bold text-slate-800 truncate" title={scrapeDetails.name}>
+              {scrapeDetails.name || scrapeDetails.url}
+            </p>
+            {scrapeDetails.description && (
+              <p className="text-slate-600 leading-relaxed line-clamp-3">{scrapeDetails.description}</p>
+            )}
+            {scrapeDetails.emails?.length > 0 && (
+              <p className="text-slate-700">
+                <span className="font-semibold">Email: </span>
+                <span className="font-mono break-all">{scrapeDetails.emails.join(', ')}</span>
+              </p>
+            )}
+            {scrapeDetails.phones?.length > 0 && (
+              <p className="text-slate-700">
+                <span className="font-semibold">Phone: </span>
+                <span className="font-mono break-all">{scrapeDetails.phones.join(', ')}</span>
+              </p>
+            )}
+            {(!scrapeDetails.emails?.length && !scrapeDetails.phones?.length) && (
+              <p className="text-slate-500">No email or phone number found on this site.</p>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* 2. Documents Registry List */}
       <div className="bg-gradient-to-b from-indigo-50/60 to-white rounded-2xl border border-indigo-200/70 shadow-md shadow-indigo-100/60 p-4 flex-1 flex flex-col min-h-0 overflow-hidden">
         <div className="flex items-center justify-between mb-3 shrink-0">
@@ -290,6 +444,11 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                             {doc.filename}
                           </p>
                           {getFileBadge(doc.filename)}
+                          {doc.source_type === 'website' && (
+                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200" title={doc.source_url || 'Scraped website'}>
+                              WEB
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center space-x-2 mt-1 text-[10px] text-slate-500 font-mono">
                           <span>{doc.total_pages || 1} Pages</span>
