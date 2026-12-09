@@ -2,7 +2,7 @@
 
 DocuMind does NOT scrape pages itself: the "Add from URL" feature
 calls the scraper service — Saad's own tool, running as its own
-Render web service from SAADALIHAMID/website-scraper — over HTTP.
+Render web service from SAADALIHAMID/scrapax_tool — over HTTP.
 This module only validates the user's URL, calls the service's
 single-URL endpoint (POST /test-url), and maps its extracted
 details (name, description, emails, phones, about text) into a

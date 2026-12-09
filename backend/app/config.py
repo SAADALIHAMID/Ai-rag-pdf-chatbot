@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     RESEARCH_MAX_PAGES: int = 5
 
     # Website scraper service (Saad's Node + Puppeteer tool, its own
-    # Render service from SAADALIHAMID/website-scraper). DocuMind's
+    # Render service from SAADALIHAMID/scrapax_tool). DocuMind's
     # "Add from URL" feature calls {SCRAPER_SERVICE_URL}/test-url.
     # Empty = feature unavailable; the endpoint answers 503 with a
     # clear message instead of failing silently.
