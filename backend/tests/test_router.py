@@ -6,6 +6,7 @@ The router classification, the fact-checker and the graph wiring are
 what is under test here.
 Run:  .venv/bin/python -m pytest tests/ -v
 """
+import asyncio
 import json
 import re
 
@@ -286,3 +287,80 @@ def test_agent_chat_endpoint(monkeypatch):
 def test_agent_chat_validation():
     assert client.post("/api/agent/chat", json={"message": "  "}).status_code == 400
     assert client.post("/api/agent/chat", json={"message": "x" * 2001}).status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# run_agent_stream: same graph, live step events (parallel-chat fix)
+# ---------------------------------------------------------------------------
+
+
+async def _collect_stream(question, **kwargs):
+    events = []
+    async for event in router_mod.run_agent_stream(question, **kwargs):
+        events.append(event)
+    return events
+
+
+def test_run_agent_stream_qa_path(monkeypatch):
+    _mock_retrieval(monkeypatch)
+    events = asyncio.run(_collect_stream("What did Saad do at Tkxel?", doc_ids=["d1"]))
+    steps = [e for e in events if e["type"] == "step"]
+    results = [e for e in events if e["type"] == "result"]
+    assert len(results) == 1
+    result = results[0]["result"]
+    assert result["intent"] == "qa"
+    assert result["answer"]
+    # Progress actually streams: router, specialist, fact-check, synthesizer.
+    nodes = [e["node"] for e in steps]
+    assert "router" in nodes
+    assert "fact_checker" in nodes
+    assert "synthesizer" in nodes
+    # Same result shape as the sync run_agent.
+    sync = router_mod.run_agent("What did Saad do at Tkxel?", doc_ids=["d1"])
+    assert result["answer"] == sync["answer"]
+    assert result["intent"] == sync["intent"]
+
+
+def test_run_agent_stream_greeting():
+    events = asyncio.run(_collect_stream("hello"))
+    results = [e for e in events if e["type"] == "result"]
+    assert len(results) == 1
+    assert results[0]["result"]["intent"] == "greeting"
+    assert any(e["type"] == "step" for e in events)
+
+
+def test_run_agent_stream_research_path(monkeypatch):
+    async def fake_collect(query):
+        report = {
+            "query": query,
+            "overview": "Veracruz All Natural is a taco truck in Austin.",
+            "reviews_good": ["Great tacos."],
+            "reviews_bad": [],
+            "menu_prices": "Tacos $4-6.",
+            "competitors": ["Torchy's Tacos."],
+            "ai_opportunity": "No chatbot found.",
+            "sources": [
+                {"title": "Veracruz", "link": "https://veracruzallnatural.com/"}
+            ],
+            "pages": [
+                {
+                    "title": "veracruzallnatural.com",
+                    "link": "https://veracruzallnatural.com/",
+                    "text": "Veracruz All Natural is a taco truck in Austin.",
+                }
+            ],
+            "pages_read": 1,
+            "searches": 2,
+        }
+        return report, [{"node": "researcher_agent", "message": "Searching…"}]
+
+    monkeypatch.setattr(router_mod, "_collect_research", fake_collect)
+    events = asyncio.run(_collect_stream("Research Veracruz All Natural"))
+    steps = [e for e in events if e["type"] == "step"]
+    results = [e for e in events if e["type"] == "result"]
+    assert len(results) == 1
+    result = results[0]["result"]
+    assert result["intent"] == "research"
+    assert "Veracruz" in result["answer"]
+    # The research node's own step text streams through.
+    assert any("Searching" in e["step"] for e in steps)

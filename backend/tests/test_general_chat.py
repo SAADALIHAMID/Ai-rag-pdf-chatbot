@@ -380,3 +380,78 @@ def test_cv_text_file_fallback_when_db_has_no_row(monkeypatch, tmp_path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("Old file text", encoding="utf-8")
     assert get_cv_text("cv_old") == "Old file text"
+
+
+# ---------------------------------------------------------------------------
+# Agent path in the session endpoint: live step events + 120s timeout
+# ---------------------------------------------------------------------------
+
+
+def test_session_message_agent_path_streams_steps(monkeypatch, tmp_path):
+    """An agent intent streams step events (not silence) and saves the
+    finished answer — the parallel-chat fix, server side."""
+    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite:///{tmp_path}/agent.db")
+    monkeypatch.setattr(
+        main_mod, "_classify", lambda q, has_docs: {"intent": "research"}
+    )
+
+    async def fake_agent_stream(question, doc_ids=None, history=None):
+        yield {"type": "step", "node": "router", "step": "Router chose research."}
+        yield {"type": "step", "node": "research_agent", "step": "Searching the web…"}
+        yield {
+            "type": "result",
+            "result": {
+                "answer": "Veracruz is a taco place.",
+                "intent": "research",
+                "steps": [],
+                "sources": [],
+                "verification": {},
+            },
+        }
+
+    monkeypatch.setattr(main_mod, "run_agent_stream", fake_agent_stream)
+
+    session_id = client.post("/api/chat/sessions", json={}).json()["id"]
+    with client.stream(
+        "POST",
+        f"/api/chat/sessions/{session_id}/message",
+        json={"message": "Research Veracruz All Natural"},
+    ) as resp:
+        assert resp.status_code == 200
+        text = "".join(resp.iter_text())
+    assert "Router chose research." in text
+    assert "Searching the web" in text
+    assert "Veracruz is a taco place." in text
+
+    data = client.get(f"/api/chat/sessions/{session_id}").json()
+    assert len(data["messages"]) == 2
+    assert data["messages"][1]["content"] == "Veracruz is a taco place."
+
+
+def test_session_message_agent_timeout(monkeypatch, tmp_path):
+    """A hung agent run ends with a clear error instead of spinning
+    forever — and saves no assistant message."""
+    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite:///{tmp_path}/agent_timeout.db")
+    monkeypatch.setattr(
+        main_mod, "_classify", lambda q, has_docs: {"intent": "research"}
+    )
+    monkeypatch.setattr(main_mod, "AGENT_RUN_TIMEOUT_SECONDS", 0.05)
+
+    async def hung_stream(question, doc_ids=None, history=None):
+        await asyncio.sleep(10)
+        yield {"type": "result", "result": {}}
+
+    monkeypatch.setattr(main_mod, "run_agent_stream", hung_stream)
+
+    session_id = client.post("/api/chat/sessions", json={}).json()["id"]
+    with client.stream(
+        "POST",
+        f"/api/chat/sessions/{session_id}/message",
+        json={"message": "Research something obscure"},
+    ) as resp:
+        assert resp.status_code == 200
+        text = "".join(resp.iter_text())
+    assert "took too long" in text
+
+    data = client.get(f"/api/chat/sessions/{session_id}").json()
+    assert len(data["messages"]) == 1  # only the user message
