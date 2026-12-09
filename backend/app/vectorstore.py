@@ -59,7 +59,9 @@ class ChromaVectorStore:
                 "filename": meta.get("filename"),
                 "file_hash": file_hash,
                 "total_chunks": total_chunks,
-                "total_pages": meta.get("total_pages", 1)
+                "total_pages": meta.get("total_pages", 1),
+                "source_type": meta.get("source_type", "upload"),
+                "source_url": meta.get("source_url", ""),
             }
         return None
 
@@ -68,10 +70,13 @@ class ChromaVectorStore:
         chunks: List[Dict[str, Any]],
         file_hash: str,
         total_pages: int,
-        progress_callback=None
+        progress_callback=None,
+        extra_meta: Optional[Dict[str, Any]] = None
     ):
         """
         Batches vector embeddings and indexes chunks with HNSW metadata into ChromaDB.
+        extra_meta (e.g. {"source_type": "website", "source_url": ...}) is
+        merged into every chunk's metadata so list endpoints can show it.
         """
         if not chunks:
             return
@@ -98,6 +103,11 @@ class ChromaVectorStore:
                 # so only include the key when a value is present.
                 if c.get("start_seconds") is not None:
                     meta["start_seconds"] = float(c["start_seconds"])
+                if extra_meta:
+                    for key, value in extra_meta.items():
+                        # ChromaDB metadata accepts str/int/float/bool only.
+                        if value is not None and isinstance(value, (str, int, float, bool)):
+                            meta[key] = value
                 metadatas.append(meta)
 
             # Vectorize batch locally
@@ -172,7 +182,10 @@ class ChromaVectorStore:
                     "filename": meta.get("filename", "Unknown"),
                     "file_hash": meta.get("file_hash", ""),
                     "total_pages": meta.get("total_pages", 1),
-                    "chunk_count": 0
+                    "chunk_count": 0,
+                    # Only present for website-scraped docs.
+                    "source_type": meta.get("source_type", "upload"),
+                    "source_url": meta.get("source_url", ""),
                 }
             if doc_id in docs_map:
                 docs_map[doc_id]["chunk_count"] += 1

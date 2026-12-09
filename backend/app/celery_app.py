@@ -1,7 +1,7 @@
 import os
 import time
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from celery import Celery
 from app.config import settings
 
@@ -45,7 +45,8 @@ def execute_ingestion_pipeline(
     filename: str,
     doc_id: str,
     task_id: str,
-    file_hash: str
+    file_hash: str,
+    extra_meta: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """
     Core synchronous/asynchronous ingestion execution logic.
@@ -86,7 +87,8 @@ def execute_ingestion_pipeline(
             chunks=chunks,
             file_hash=file_hash,
             total_pages=total_pages,
-            progress_callback=on_embed_progress
+            progress_callback=on_embed_progress,
+            extra_meta=extra_meta
         )
 
         # Step 4: Build BM25 Index for Hybrid Retrieval

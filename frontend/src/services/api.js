@@ -502,6 +502,49 @@ export async function streamSessionMessage(sessionId, message, docId, callbacks 
   }
 }
 
+/**
+ * Website scraper (Add from URL): send a public website URL to the
+ * backend, which asks Saad's scraper service (Node + Puppeteer) for
+ * the site's name, description, emails and phones, then indexes the
+ * result as a document. Returns the scrape response
+ * { task_id, doc_id, filename, cached, status, url, details }.
+ * When not cached, follows the same SSE progress stream as uploads.
+ */
+export async function scrapeWebsite(url, onProgressUpdate) {
+  const res = await fetch(`${API_BASE}/documents/from-url`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ url }),
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Website scrape failed");
+  }
+
+  const scrapeResult = await res.json();
+
+  if (scrapeResult.cached) {
+    if (onProgressUpdate) {
+      onProgressUpdate({
+        progress: 100,
+        status: "completed",
+        message: scrapeResult.message || "Loaded instantly from ChromaDB cache.",
+      });
+    }
+    return scrapeResult;
+  }
+
+  if (scrapeResult.task_id && onProgressUpdate) {
+    await listenToProgress(scrapeResult.task_id, onProgressUpdate);
+  }
+
+  return scrapeResult;
+}
+
 export async function uploadDocument(file, onProgressUpdate) {
   const formData = new FormData();
   formData.append("file", file);

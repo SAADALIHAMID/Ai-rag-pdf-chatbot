@@ -23,7 +23,14 @@ from app.jobs import (
     start_background,
     stream_research_events,
 )
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse, WebsiteScrapeRequest, WebsiteScrapeResponse
+from app.scraper_client import (
+    ScraperNotConfiguredError,
+    ScraperServiceError,
+    WebsiteScrapeError,
+    scrape_website,
+    validate_url,
+)
 from app.agents.general_chat import stream_general_chat
 from app.agents.router import _classify, run_agent, run_agent_stream
 from app.summarizer import (
@@ -380,6 +387,91 @@ async def list_documents():
     """List all ingested documents and stats."""
     docs = vector_store.get_all_documents()
     return {"documents": docs, "total": len(docs)}
+
+
+@app.post("/api/documents/from-url", response_model=WebsiteScrapeResponse)
+async def scrape_website_document(
+    request: WebsiteScrapeRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Scrape a public website into a searchable document.
+
+    The page itself is read by Saad's scraper service (Node +
+    Puppeteer, its own Render service — see SCRAPER_SERVICE_URL).
+    DocuMind only sends the URL and receives the extracted details
+    (name, description, emails, phones, about text), then indexes
+    them through the same ingestion pipeline as an uploaded file
+    (source_type "website", URL recorded in chunk metadata) so
+    Doc Q&A can answer questions about the site.
+    """
+    try:
+        url = validate_url(request.url)
+    except WebsiteScrapeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    try:
+        details, doc_text = await scrape_website(url)
+    except ScraperNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ScraperServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    text_bytes = doc_text.encode("utf-8")
+    file_hash = calculate_md5(text_bytes)
+
+    # Same content already indexed? Return the existing doc instantly.
+    cache_hit = vector_store.check_hash_exists(file_hash)
+    if cache_hit:
+        doc_id = cache_hit["doc_id"]
+        logger.info(f"Website cache hit for {url} (Hash: {file_hash}).")
+        hybrid_retriever.update_bm25_index(doc_id)
+        return WebsiteScrapeResponse(
+            task_id=f"cached_{file_hash}",
+            doc_id=doc_id,
+            filename=cache_hit.get("filename", "website.txt"),
+            cached=True,
+            status="completed",
+            total_pages=cache_hit.get("total_pages", 1),
+            total_chunks=cache_hit.get("total_chunks", 0),
+            message="Website already indexed in ChromaDB. Loaded instantly (0s delay).",
+            url=url,
+            details=details,
+        )
+
+    doc_id = f"doc_{uuid.uuid4().hex[:8]}"
+    task_id = f"task_{uuid.uuid4().hex[:12]}"
+    # Display name: site name when we have one, else the hostname.
+    host = url.split("://", 1)[-1].split("/", 1)[0]
+    display = details.name or host
+    filename = _safe_filename(f"{display}.txt")
+
+    file_path = settings.UPLOAD_DIR / f"{doc_id}_{filename}"
+    with open(file_path, "wb") as f:
+        f.write(text_bytes)
+
+    update_task_progress(task_id, doc_id, filename, "queued", 5, "Website scraped, starting background worker...")
+    background_tasks.add_task(
+        execute_ingestion_pipeline,
+        file_bytes=text_bytes,
+        filename=filename,
+        doc_id=doc_id,
+        task_id=task_id,
+        file_hash=file_hash,
+        extra_meta={"source_type": "website", "source_url": url},
+    )
+
+    return WebsiteScrapeResponse(
+        task_id=task_id,
+        doc_id=doc_id,
+        filename=filename,
+        cached=False,
+        status="processing",
+        total_pages=0,
+        total_chunks=0,
+        message="Website scraped. Background worker indexing document...",
+        url=url,
+        details=details,
+    )
 
 @app.post("/api/documents/{doc_id}/summary", response_model=SummaryResponse)
 async def create_document_summary(doc_id: str, request: SummaryRequest = SummaryRequest()):

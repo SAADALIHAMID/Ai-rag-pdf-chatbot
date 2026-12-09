@@ -81,6 +81,13 @@ class Settings(BaseSettings):
     TAVILY_API_KEY: str = ""
     # Maximum web pages the researcher reads per research job.
     RESEARCH_MAX_PAGES: int = 5
+
+    # Website scraper service (Saad's Node + Puppeteer tool, its own
+    # Render service from SAADALIHAMID/scrapax_tool). DocuMind's
+    # "Add from URL" feature calls {SCRAPER_SERVICE_URL}/test-url.
+    # Empty = feature unavailable; the endpoint answers 503 with a
+    # clear message instead of failing silently.
+    SCRAPER_SERVICE_URL: str = ""
     
     # Strict Guardrail System Prompt
     STRICT_PROMPT_TEMPLATE: str = """SYSTEM INSTRUCTION:
