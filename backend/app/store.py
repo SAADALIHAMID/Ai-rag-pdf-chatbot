@@ -55,8 +55,28 @@ _UNSET: Any = object()
 
 # In-memory fallback (no DATABASE_URL): {sessions: {id: dict},
 # messages: {session_id: [dict]}, cv: {doc_id: dict},
-# runs: {run_id: dict}}.
-_memory: Dict[str, Any] = {"sessions": {}, "messages": {}, "cv": {}, "runs": {}}
+# runs: {run_id: dict}, answers: {cache_key: dict}}.
+_memory: Dict[str, Any] = {"sessions": {}, "messages": {}, "cv": {}, "runs": {}, "answers": {}}
+
+
+class AnswerCache(Base):
+    """One cached chat answer, keyed by the question + documents
+    in scope (see app/answer_cache.py).
+
+    The payload is the full run_agent result (answer, intent,
+    steps, sources, verification) plus the fingerprint of the
+    source documents it was answered from, so a lookup can tell
+    whether the documents it depends on have changed since.
+    Storing these in the database is what makes cached answers
+    survive a Render redeploy — the in-memory fallback in
+    answer_cache.py is only used when DATABASE_URL is unset.
+    """
+
+    __tablename__ = "answer_cache"
+
+    cache_key = Column(String, primary_key=True)
+    payload_json = Column(Text, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
 
 
 class AgentRun(Base):
@@ -447,6 +467,65 @@ def upsert_cv_artifact(
             row.rebuilt_filename = rebuilt_filename
         row.updated_at = _now()
         db.commit()
+
+
+def upsert_answer_cache(cache_key: str, payload: Dict[str, Any]) -> None:
+    """Insert or replace one cached answer (DB mode only)."""
+    factory = _get_session_factory()
+    if factory is None:
+        raise RuntimeError("upsert_answer_cache needs DATABASE_URL set")
+    with _lock, factory() as db:
+        row = db.get(AnswerCache, cache_key)
+        if row is None:
+            row = AnswerCache(
+                cache_key=cache_key,
+                payload_json=json.dumps(payload, ensure_ascii=False),
+                updated_at=_now(),
+            )
+            db.add(row)
+        else:
+            row.payload_json = json.dumps(payload, ensure_ascii=False)
+            row.updated_at = _now()
+        db.commit()
+
+
+def get_answer_cache(cache_key: str) -> Optional[Dict[str, Any]]:
+    """Return the cached payload for ``cache_key``, or None."""
+    factory = _get_session_factory()
+    if factory is None:
+        return None
+    with factory() as db:
+        row = db.get(AnswerCache, cache_key)
+        if row is None or not row.payload_json:
+            return None
+        try:
+            return json.loads(row.payload_json)
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+
+def delete_answer_cache(cache_key: str) -> bool:
+    """Delete one cached answer. True if it existed."""
+    factory = _get_session_factory()
+    if factory is None:
+        return False
+    with _lock, factory() as db:
+        row = db.get(AnswerCache, cache_key)
+        if row is None:
+            return False
+        db.delete(row)
+        db.commit()
+        return True
+
+
+def clear_answer_cache() -> None:
+    """Delete every cached answer (used by tests)."""
+    factory = _get_session_factory()
+    if factory is not None:
+        with _lock, factory() as db:
+            db.query(AnswerCache).delete()
+            db.commit()
+    _memory["answers"].clear()
 
 
 def get_cv_artifact(doc_id: str) -> Optional[Dict[str, Any]]:

@@ -116,6 +116,9 @@ class ScraperSiteResult(BaseModel):
     details: Optional[WebsiteDetails] = None
     doc_id: Optional[str] = None
     indexed: bool = False
+    # True when the row was served from the URL dedupe (PR #26) —
+    # the site was already scraped, so no Puppeteer run happened.
+    cached: bool = False
     timingsMs: Optional[int] = None
     startTime: Optional[str] = None
     endTime: Optional[str] = None
@@ -315,6 +318,9 @@ class AgentChatResponse(BaseModel):
     sources: List[Dict[str, Any]] = Field(default_factory=list)
     verification: Dict[str, Any] = Field(default_factory=dict)
     total_time: float = 0.0
+    # True when the answer came from the answer cache (PR #26) —
+    # zero LLM calls. The UI shows a "Cached" chip for these.
+    cached: bool = False
 
 
 class AgentRunResponse(BaseModel):
