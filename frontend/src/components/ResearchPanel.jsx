@@ -10,7 +10,7 @@ import {
   Sparkles,
   ListChecks,
 } from 'lucide-react';
-import { streamResearch, startResearchJob, fetchJob } from '../services/api';
+import { streamResearch, startResearchJob } from '../services/api';
 
 /**
  * ResearchPanel — Phase 3 (Web Search Agent).
@@ -27,6 +27,7 @@ export default function ResearchPanel() {
   const [steps, setSteps] = useState([]);
   const [report, setReport] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
+  const [backgroundNote, setBackgroundNote] = useState(null);
 
   const handleSubmit = async () => {
     const trimmed = query.trim();
@@ -34,27 +35,20 @@ export default function ResearchPanel() {
     setErrorMessage(null);
     setReport(null);
     setSteps([]);
+    setBackgroundNote(null);
     setStage('working');
 
-    // Background path: start a job, poll until it finishes.
+    // Background path: start a job and FREE the panel — the job
+    // keeps running on its own (see it in History), so the user
+    // can hand out the next task while this one works.
     if (background) {
       try {
         const { job_id } = await startResearchJob(trimmed, context.trim() || null);
-        for (;;) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-          const job = await fetchJob(job_id);
-          if (Array.isArray(job.steps)) setSteps(job.steps);
-          if (job.status === 'done') {
-            if (job.result) setReport(job.result);
-            setStage('done');
-            return;
-          }
-          if (job.status === 'error') {
-            setErrorMessage(job.error || 'Research failed.');
-            setStage('error');
-            return;
-          }
-        }
+        setBackgroundNote(
+          `Research started in the background (job ${String(job_id).slice(0, 12)}…) — it keeps running while you do other work. Find the report in History.`
+        );
+        setStage('idle');
+        return;
       } catch (err) {
         setErrorMessage(err.message || 'Research failed to start.');
         setStage('error');
@@ -155,6 +149,15 @@ export default function ResearchPanel() {
           )}
         </button>
       </div>
+
+      {/* Background job note — the job keeps running in History
+          while this panel is free for the next task. */}
+      {backgroundNote && stage !== 'working' && (
+        <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200 text-sky-800 text-xs leading-relaxed flex items-start gap-2">
+          <Sparkles className="w-4 h-4 shrink-0 mt-0.5" />
+          <span className="font-medium">{backgroundNote}</span>
+        </div>
+      )}
 
       {/* Live steps */}
       {stage === 'working' && steps.length > 0 && (

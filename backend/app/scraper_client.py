@@ -95,15 +95,24 @@ class ScraperBusyError(RuntimeError):
 def validate_url(raw_url: str) -> str:
     """Normalize and vet a user-supplied URL.
 
-    Returns the normalized URL. Raises WebsiteScrapeError for anything
-    that is not a public http(s) address.
+    A bare domain is fine — "tkxel.com", "tkxel.com/about" and
+    "example.com:8080" all become https:// URLs. The UI placeholder
+    used to show full https:// URLs, so users assumed the scheme
+    was required; it never was, but the port case really was broken
+    (urlparse read "example.com" as the scheme and rejected it).
+    Returns the normalized URL. Raises WebsiteScrapeError for
+    anything that is not a public http(s) address.
     """
     if not raw_url or not raw_url.strip():
         raise WebsiteScrapeError("Please paste a website URL.")
     url = raw_url.strip()
-    first = urlparse(url)
-    if first.scheme and first.scheme not in ("http", "https"):
-        raise WebsiteScrapeError("Only http:// and https:// URLs are supported.")
+    if any(ch.isspace() for ch in url):
+        raise WebsiteScrapeError(
+            "That address has spaces in it — paste one website per line."
+        )
+    # Add the scheme FIRST when none is present: urlparse would
+    # otherwise read the host of "example.com:8080" as the scheme
+    # ("example.com") and reject a perfectly good bare domain.
     if "://" not in url:
         url = "https://" + url
     parsed = urlparse(url)
@@ -114,6 +123,15 @@ def validate_url(raw_url: str) -> str:
     host = parsed.hostname
     if not host:
         raise WebsiteScrapeError("That URL has no hostname.")
+    try:
+        is_ip = ipaddress.ip_address(host) is not None
+    except ValueError:
+        is_ip = False
+    if "." not in host and not is_ip:
+        raise WebsiteScrapeError(
+            "That doesn't look like a website address — "
+            "try the full domain, e.g. tkxel.com."
+        )
     if host.lower() == "localhost":
         raise WebsiteScrapeError("Local addresses are not allowed.")
     try:
@@ -137,7 +155,14 @@ def validate_url(raw_url: str) -> str:
             or ip.is_unspecified
         ):
             raise WebsiteScrapeError("That address is not a public website.")
-    return url
+    # Canonical form: lowercase host (paths stay as typed), so
+    # "TKXEL.COM" and "tkxel.com" dedupe to the same URL.
+    netloc = host.lower()
+    if ":" in netloc:
+        netloc = f"[{netloc}]"
+    if parsed.port:
+        netloc += f":{parsed.port}"
+    return parsed._replace(netloc=netloc).geturl()
 
 
 def _clean_str_list(values, limit: int = 10) -> List[str]:

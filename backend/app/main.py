@@ -120,6 +120,21 @@ async def startup_event():
         logger.warning(f"Initial BM25 index notice: {e}")
     logger.info("RAG Engine started successfully. Port bound.")
 
+    # A restart empties the in-memory batch queue: any scraper run
+    # still marked "queued" can never start — fail it cleanly
+    # instead of leaving it queued forever in History.
+    try:
+        for run in store.list_runs(agent="scraper", limit=100):
+            if run.get("status") == "queued":
+                store.update_run(
+                    run["id"],
+                    status="error",
+                    stage="Failed",
+                    error="Interrupted by a restart — please start the batch again.",
+                )
+    except Exception as e:
+        logger.warning(f"Stale batch cleanup notice: {e}")
+
     # Background pre-warm ONNX model so user uploads never wait for initial download
     async def prewarm_onnx():
         try:
@@ -492,7 +507,9 @@ async def start_batch_scrape(request: ScraperBatchRequest):
     GET /api/scraper/batch/{batch_id} for live progress and the
     per-site results. A URL that fails validation becomes a failed
     row instead of killing the batch; a second batch while one
-    runs answers 409.
+    runs is QUEUED (202, with its place in line) and starts
+    automatically when the running batch finishes — only a full
+    waiting line (5) answers 409.
     """
     if not (settings.SCRAPER_SERVICE_URL or "").strip():
         raise HTTPException(

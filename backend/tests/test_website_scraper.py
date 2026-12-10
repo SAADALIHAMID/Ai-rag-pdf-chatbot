@@ -65,6 +65,34 @@ def test_validate_url_adds_https_when_missing(monkeypatch):
     assert validate_url("example.com") == "https://example.com"
 
 
+def test_validate_url_bare_domain_with_port(monkeypatch):
+    # urlparse used to read "example.com" as the scheme here.
+    monkeypatch.setattr(socket, "getaddrinfo", _public_addrinfo)
+    assert validate_url("example.com:8080") == "https://example.com:8080"
+
+
+def test_validate_url_bare_domain_with_path_and_query(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_addrinfo)
+    assert validate_url("tkxel.com/about?x=1") == "https://tkxel.com/about?x=1"
+
+
+def test_validate_url_lowercases_bare_host(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_addrinfo)
+    assert validate_url("TKXEL.COM") == "https://tkxel.com"
+
+
+def test_validate_url_rejects_single_label_host(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_addrinfo)
+    with pytest.raises(WebsiteScrapeError):
+        validate_url("tkxel")
+
+
+def test_validate_url_rejects_spaces_inside(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_addrinfo)
+    with pytest.raises(WebsiteScrapeError):
+        validate_url("tkxel .com")
+
+
 def test_validate_url_rejects_non_http_scheme():
     with pytest.raises(WebsiteScrapeError):
         validate_url("ftp://example.com/file.txt")
