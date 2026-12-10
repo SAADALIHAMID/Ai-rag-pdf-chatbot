@@ -60,7 +60,11 @@ from app.vectorstore import vector_store
 logger = logging.getLogger(__name__)
 
 BATCH_MAX_URLS = 20
-BATCH_DEFAULT_WORKERS = 4
+# Default 2 workers, not 4: the scraper service runs on Render
+# free tier (512 MB), and live verification (10 Dec) showed 3
+# concurrent Chromes thrashing past the 600 s deadline. Max
+# stays 16 so it can be raised if the plan ever changes.
+BATCH_DEFAULT_WORKERS = 2
 BATCH_MAX_WORKERS = 16
 BATCH_POLL_SECONDS = 2.0
 # Overall deadline for the scrape phase only (indexing after it is

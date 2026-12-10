@@ -73,7 +73,7 @@ function formatMs(ms) {
 
 export default function ScraperPanel({ onSelectDoc }) {
   const [urlsText, setUrlsText] = useState('');
-  const [workerCount, setWorkerCount] = useState(4);
+  const [workerCount, setWorkerCount] = useState(2);
   const [maxWorkers, setMaxWorkers] = useState(16);
   const [cpuInfo, setCpuInfo] = useState('');
   const [subTab, setSubTab] = useState('scrape');
@@ -95,7 +95,9 @@ export default function ScraperPanel({ onSelectDoc }) {
       if (cpus > 0) {
         setCpuInfo(`(Scraper service has ${cpus} CPUs)`);
         setMaxWorkers(Math.min(cpus * 2, 16));
-        setWorkerCount(Math.min(cpus, 4));
+        // Default 2 workers: the scraper service is on the free
+        // tier (512 MB) — 3+ concurrent Chromes thrashed live.
+        setWorkerCount(Math.min(cpus, 2));
       }
     });
     return () => {

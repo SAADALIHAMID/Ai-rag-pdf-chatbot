@@ -216,6 +216,15 @@ def test_prepare_batch_invalid_url_becomes_failed_row(monkeypatch):
     assert pre_failed[0]["success"] is False
 
 
+def test_prepare_batch_default_workers_is_two(monkeypatch):
+    # Free tier (512 MB): 3 concurrent Chromes thrashed live
+    # (10 Dec), so the default is 2; the max stays 16.
+    monkeypatch.setattr(batch_module, "validate_url", _fake_validate)
+    urls, _pre_failed, workers = prepare_batch(["https://example.com/"], None)
+    assert urls == ["https://example.com/"]
+    assert workers == 2
+
+
 def test_prepare_batch_all_invalid_raises(monkeypatch):
     monkeypatch.setattr(batch_module, "validate_url", _fake_validate)
     with pytest.raises(ValueError, match="No usable URL"):
