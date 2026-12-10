@@ -231,6 +231,23 @@ def test_prepare_batch_all_invalid_raises(monkeypatch):
         prepare_batch(["bad-scheme://x/"], None)
 
 
+def _fake_normalizing_validate(url):
+    # Mimics the real validate_url's bare-domain handling.
+    if "://" not in url:
+        url = "https://" + url
+    return url
+
+
+def test_prepare_batch_bare_domains_normalize_and_dedupe(monkeypatch):
+    monkeypatch.setattr(batch_module, "validate_url", _fake_normalizing_validate)
+    urls, pre_failed, workers = prepare_batch(
+        ["tkxel.com", "https://tkxel.com", "example.com"], 2
+    )
+    assert urls == ["https://tkxel.com", "https://example.com"]
+    assert pre_failed == []
+    assert workers == 2
+
+
 # --- exports ------------------------------------------------------------
 
 def _sample_rows():
@@ -637,6 +654,102 @@ def test_batch_endpoint_already_running(monkeypatch):
     )
     assert res.status_code == 409
     assert "already running" in res.json()["detail"]
+
+
+# --- Batch queue: a second batch while one runs ----------------------
+# The scraper service runs one batch at a time, so a second batch
+# is QUEUED and starts automatically — never a 409 — so the user
+# can hand out the next job while one is still working.
+
+def test_start_batch_queues_when_one_is_running(monkeypatch):
+    monkeypatch.setattr(batch_module, "validate_url", _fake_validate)
+    batch_module._active_batches.add("run_busy")
+    try:
+        first = batch_module.start_scraper_batch(["https://example.com/"], 2)
+        assert first["status"] == "queued"
+        assert first["position"] == 1
+        second = batch_module.start_scraper_batch(["https://testville.example/"], 2)
+        assert second["status"] == "queued"
+        assert second["position"] == 2
+        assert len(batch_module._batch_queue) == 2
+        state = batch_module.get_batch_state(first["batch_id"])
+        assert state["status"] == "queued"
+        assert state["queuePosition"] == 1
+    finally:
+        batch_module._batch_queue.clear()
+        batch_module._active_batches.discard("run_busy")
+
+
+def test_start_batch_queue_full_raises(monkeypatch):
+    monkeypatch.setattr(batch_module, "validate_url", _fake_validate)
+    batch_module._active_batches.add("run_busy")
+    try:
+        for i in range(batch_module.BATCH_MAX_QUEUED):
+            batch_module.start_scraper_batch([f"https://example.com/{i}"], 2)
+        with pytest.raises(RuntimeError, match="already waiting"):
+            batch_module.start_scraper_batch(["https://example.com/overflow"], 2)
+    finally:
+        batch_module._batch_queue.clear()
+        batch_module._active_batches.discard("run_busy")
+
+
+def test_drain_batch_queue_starts_next_and_shifts_positions(monkeypatch):
+    from app import store
+
+    run_a = store.create_run("scraper", "queued A", status="queued")
+    run_b = store.create_run("scraper", "queued B", status="queued")
+    started = []
+    coros = []
+
+    def fake_start_background(coro):
+        started.append(coro)
+        coros.append(coro)
+        return None
+
+    monkeypatch.setattr(batch_module, "start_background", fake_start_background)
+    batch_module._batch_queue.extend(
+        [
+            {
+                "batch_id": run_a["id"],
+                "urls": ["https://example.com/"],
+                "pre_failed": [],
+                "workers": 2,
+            },
+            {
+                "batch_id": run_b["id"],
+                "urls": ["https://testville.example/"],
+                "pre_failed": [],
+                "workers": 2,
+            },
+        ]
+    )
+    try:
+        batch_module._drain_batch_queue()
+        assert len(started) == 1
+        assert run_a["id"] in batch_module._active_batches
+        assert len(batch_module._batch_queue) == 1
+        state_b = batch_module.get_batch_state(run_b["id"])
+        assert state_b["queuePosition"] == 1
+    finally:
+        for coro in coros:
+            coro.close()
+        batch_module._batch_queue.clear()
+        batch_module._active_batches.discard(run_a["id"])
+
+
+def test_batch_endpoint_queues_second_batch(monkeypatch):
+    monkeypatch.setattr(settings, "SCRAPER_SERVICE_URL", "http://scraper:3000")
+    monkeypatch.setattr(batch_module, "validate_url", _fake_validate)
+    monkeypatch.setattr(batch_module, "_active_batches", {"run_busy"})
+    monkeypatch.setattr(batch_module, "_batch_queue", [])
+    res = client.post(
+        "/api/scraper/batch", json={"urls": ["https://example.com/"]}
+    )
+    assert res.status_code == 202, res.text
+    body = res.json()
+    assert body["status"] == "queued"
+    assert body["position"] == 1
+    assert body["batch_id"]
 
 
 def test_batch_export_endpoints(monkeypatch):

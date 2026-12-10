@@ -77,13 +77,64 @@ export default function ScraperPanel({ onSelectDoc }) {
   const [maxWorkers, setMaxWorkers] = useState(16);
   const [cpuInfo, setCpuInfo] = useState('');
   const [subTab, setSubTab] = useState('scrape');
-  const [batch, setBatch] = useState(null);
+  // Every batch started in this session, newest first — a batch
+  // keeps running while the user starts another one (the backend
+  // queues it), so the panel tracks a LIST, not a single batch.
+  const [batches, setBatches] = useState([]);
+  const [selectedId, setSelectedId] = useState(null);
   const [error, setError] = useState(null);
   const [isStarting, setIsStarting] = useState(false);
   const [exporting, setExporting] = useState(null);
   const [expanded, setExpanded] = useState({});
   const subTabRef = useRef(subTab);
   subTabRef.current = subTab;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const batchesRef = useRef(batches);
+  batchesRef.current = batches;
+
+  // The batch the Results / Raw JSON / Statistics tabs show.
+  const batch =
+    batches.find((b) => b.batch_id === selectedId) || batches[0] || null;
+  const activeBatches = batches.filter(
+    (b) => b.status === 'running' || b.status === 'queued'
+  );
+
+  // Poll every live batch every 2s while any runs — the tool's own
+  // UI polls /status on the same interval.
+  const liveKey = activeBatches
+    .map((b) => `${b.batch_id}:${b.status}`)
+    .join(',');
+  useEffect(() => {
+    if (activeBatches.length === 0) return undefined;
+    const id = setInterval(async () => {
+      const live = batchesRef.current.filter(
+        (b) => b.status === 'running' || b.status === 'queued'
+      );
+      for (const b of live) {
+        try {
+          const next = await fetchScraperBatch(b.batch_id);
+          setBatches((prev) =>
+            prev.map((p) => (p.batch_id === next.batch_id ? next : p))
+          );
+          // Jump to results when the batch being watched finishes.
+          if (
+            next.status === 'done' &&
+            next.batch_id === selectedIdRef.current &&
+            subTabRef.current === 'scrape'
+          ) {
+            setSubTab('results');
+          }
+        } catch (e) {
+          // A single failed poll is transient — keep polling.
+          console.warn('Batch poll failed:', e);
+        }
+      }
+    }, 2000);
+    return () => clearInterval(id);
+    // liveKey re-subscribes when the set of live batches changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveKey]);
 
   // The tool sizes the worker input from /system-info (CPUs) —
   // same here, via the backend proxy.
@@ -105,27 +156,6 @@ export default function ScraperPanel({ onSelectDoc }) {
     };
   }, []);
 
-  const isRunning = batch && (batch.status === 'running' || batch.status === 'queued');
-
-  // Poll the batch every 2s while it runs — the tool's own UI
-  // polls /status on the same interval.
-  useEffect(() => {
-    if (!isRunning) return undefined;
-    const id = setInterval(async () => {
-      try {
-        const next = await fetchScraperBatch(batch.batch_id);
-        setBatch(next);
-        if (next.status === 'done' && subTabRef.current === 'scrape') {
-          setSubTab('results');
-        }
-      } catch (e) {
-        // A single failed poll is transient — keep polling.
-        console.warn('Batch poll failed:', e);
-      }
-    }, 2000);
-    return () => clearInterval(id);
-  }, [batch?.batch_id, batch?.status]);
-
   const handleStart = async () => {
     const urls = urlsText
       .split('\n')
@@ -144,9 +174,9 @@ export default function ScraperPanel({ onSelectDoc }) {
     setIsStarting(true);
     try {
       const started = await startScraperBatch(urls, workers);
-      setBatch({
+      const fresh = {
         batch_id: started.batch_id,
-        status: 'queued',
+        status: started.status,
         total: started.total,
         completed: 0,
         succeeded: 0,
@@ -161,7 +191,13 @@ export default function ScraperPanel({ onSelectDoc }) {
         domainStats: [],
         results: [],
         error: null,
-      });
+        queuePosition: started.position ?? null,
+      };
+      // Newest first. The panel never locks: a batch keeps running
+      // while the next one is queued behind it.
+      setBatches((prev) => [fresh, ...prev]);
+      setSelectedId(started.batch_id);
+      setUrlsText('');
     } catch (err) {
       setError(err.message || 'Failed to start the batch scrape.');
     } finally {
@@ -194,11 +230,6 @@ export default function ScraperPanel({ onSelectDoc }) {
   };
 
   const results = batch?.results || [];
-  const progressPct =
-    batch && batch.total > 0
-      ? Math.round((100 * (batch.completed || 0)) / batch.total)
-      : 0;
-
   const exportButtons = (disabled) => (
     <div className="flex items-center gap-2 flex-wrap">
       <span className="text-[11px] font-bold text-slate-600">Export Results:</span>
@@ -299,12 +330,14 @@ export default function ScraperPanel({ onSelectDoc }) {
           <label htmlFor="scraper-urls" className="ui-section-label block mb-1.5">
             Enter URLs to scrape (one per line):
           </label>
+          <p className="text-[11px] text-slate-500 mb-1.5">
+            Just the domain is fine — tkxel.com works, no need for https://
+          </p>
           <textarea
             id="scraper-urls"
             value={urlsText}
             onChange={(e) => setUrlsText(e.target.value)}
-            placeholder={'https://example.com\nhttps://another-site.com'}
-            disabled={isRunning || isStarting}
+            placeholder={'tkxel.com\nexample.com\nhttps://another-site.com'}
             rows={6}
             className="ui-textarea"
           />
@@ -320,7 +353,6 @@ export default function ScraperPanel({ onSelectDoc }) {
               max={maxWorkers}
               value={workerCount}
               onChange={(e) => setWorkerCount(e.target.value)}
-              disabled={isRunning || isStarting}
               className="ui-input w-20"
             />
             {cpuInfo && <span className="text-[11px] text-slate-500">{cpuInfo}</span>}
@@ -329,42 +361,70 @@ export default function ScraperPanel({ onSelectDoc }) {
           <button
             type="button"
             onClick={handleStart}
-            disabled={isRunning || isStarting}
+            disabled={isStarting}
             className="btn btn-rose w-full mt-3"
           >
-            {isRunning || isStarting ? (
+            {isStarting ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <Play className="w-4 h-4" />
             )}
-            {isRunning ? 'Scraping…' : 'Start Scraping'}
+            {isStarting ? 'Starting…' : 'Start Scraping'}
           </button>
 
-          {batch && (
-            <div className="mt-3 p-3 rounded-xl bg-rose-50/70 border border-rose-200">
-              <div className="flex items-center justify-between text-[11px] mb-1.5 font-medium">
-                <span className="text-slate-700 truncate pr-2">
-                  {batch.status === 'done'
-                    ? 'Scraping finished.'
-                    : batch.status === 'error'
-                      ? 'Scraping failed.'
-                      : `Scraping ${batch.completed || 0} / ${batch.total || 0} sites…`}
-                </span>
-                <span className="font-mono text-rose-600 font-bold shrink-0">
-                  {progressPct}%
-                </span>
-              </div>
-              <div className="ui-progress">
-                <div
-                  className="ui-progress-fill ui-progress-rose"
-                  style={{ width: `${Math.max(progressPct, batch.total ? 2 : 0)}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-slate-500 mt-1.5">
-                {batch.completed || 0} / {batch.total || 0} URLs completed
-                {batch.estimatedSecondsRemaining > 0 &&
-                  ` · about ${formatDuration(batch.estimatedSecondsRemaining)} left`}
+          {/* Batches — a batch keeps running while the next one is
+              started; queued ones start automatically. Click one to
+              see its results. */}
+          {batches.length > 0 && (
+            <div className="mt-3 space-y-2">
+              <p className="text-[11px] font-bold text-slate-600">
+                Batches — start another while one runs; queued ones start automatically.
               </p>
+              {batches.map((b) => {
+                const pct =
+                  b.total > 0 ? Math.round((100 * (b.completed || 0)) / b.total) : 0;
+                const label =
+                  b.status === 'done'
+                    ? 'Scraping finished.'
+                    : b.status === 'error'
+                      ? 'Scraping failed.'
+                      : b.status === 'queued'
+                        ? `Queued${b.queuePosition ? ` — #${b.queuePosition} in line` : ''}`
+                        : `Scraping ${b.completed || 0} / ${b.total || 0} sites…`;
+                return (
+                  <button
+                    key={b.batch_id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(b.batch_id);
+                      setSubTab('results');
+                    }}
+                    className={`w-full text-left p-3 rounded-xl border transition-colors ${
+                      b.batch_id === batch?.batch_id
+                        ? 'bg-rose-50/80 border-rose-300'
+                        : 'bg-slate-50/70 border-slate-200 hover:border-rose-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-[11px] mb-1.5 font-medium">
+                      <span className="text-slate-700 truncate pr-2">{label}</span>
+                      <span className="font-mono text-rose-600 font-bold shrink-0">
+                        {pct}%
+                      </span>
+                    </div>
+                    <div className="ui-progress">
+                      <div
+                        className="ui-progress-fill ui-progress-rose"
+                        style={{ width: `${Math.max(pct, b.total ? 2 : 0)}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1.5">
+                      {b.completed || 0} / {b.total || 0} URLs completed
+                      {b.estimatedSecondsRemaining > 0 &&
+                        ` · about ${formatDuration(b.estimatedSecondsRemaining)} left`}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
           )}
 

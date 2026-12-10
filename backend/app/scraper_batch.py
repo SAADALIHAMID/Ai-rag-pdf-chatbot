@@ -22,7 +22,13 @@ Limits, chosen to fit the free tier: at most 20 URLs per batch
 (the tool itself handles thousands, but one Render free
 instance runs one headless browser per site); the scrape phase
 has a 600 s overall deadline; one bad URL never kills the
-batch — it becomes a failed row.
+batch — it becomes a failed row. And one batch at a time on the
+scraper service (its own /start-scrape refuses a second run) —
+so a second batch submitted while one runs is QUEUED, not
+rejected: it starts automatically when the running batch
+finishes, and the panel stays usable meanwhile. That is how the
+user works with several tools at once — give one a job, give
+another while it runs.
 """
 import asyncio
 import csv
@@ -77,6 +83,13 @@ BATCH_STATUS_MAX_FAILURES = 5
 # itself also refuses a second batch (400), so this is only the
 # fast path — the service's answer is authoritative.
 _active_batches: set = set()
+
+# Batches waiting for the scraper service to free up, in submit
+# order. Each entry is {batch_id, urls, pre_failed, workers}.
+# At most BATCH_MAX_QUEUED wait; beyond that a new batch is
+# refused (409) instead of queueing forever on the free tier.
+BATCH_MAX_QUEUED = 5
+_batch_queue: List[Dict[str, Any]] = []
 
 # The tool's CSV columns (server.js convertToCSV), in its order.
 CSV_COLUMNS = [
@@ -146,6 +159,9 @@ def _empty_status(batch_id: str, total: int, workers: int) -> Dict[str, Any]:
         "error": None,
         "startedAt": _now_iso(),
         "endedAt": None,
+        # 1-based place in the waiting line; None once the batch
+        # starts running (or when it never queued at all).
+        "queuePosition": None,
     }
 
 
@@ -264,15 +280,58 @@ def prepare_batch(raw_urls, worker_count) -> Tuple[List[str], List[Dict[str, Any
     return valid_urls, pre_failed, workers
 
 
+def _set_queue_position(batch_id: str, position: Optional[int]) -> None:
+    """Update a waiting batch's place in line (and its stage text)
+    on the stored status. None clears it when the batch starts."""
+    state = get_batch_state(batch_id)
+    if state is None:
+        return
+    state["queuePosition"] = position
+    if position is not None:
+        state["stage"] = f"Queued — #{position} in line"
+    _save_state(batch_id, state)
+
+
+def _drain_batch_queue() -> None:
+    """Start the next queued batch, if any. Called when a batch
+    finishes (its finally block): the scraper service runs one
+    batch at a time, so queued batches run in submit order, and
+    the batches still waiting move one place up the line."""
+    while _batch_queue:
+        entry = _batch_queue.pop(0)
+        batch_id = entry["batch_id"]
+        if store.get_run(batch_id) is None:
+            continue
+        _active_batches.add(batch_id)
+        _set_queue_position(batch_id, None)
+        for i, waiting in enumerate(_batch_queue):
+            _set_queue_position(waiting["batch_id"], i + 1)
+        start_background(
+            run_scraper_batch(
+                batch_id, entry["urls"], entry["pre_failed"], entry["workers"]
+            )
+        )
+        return
+
+
 def start_scraper_batch(urls: List[str], worker_count: Optional[int]) -> Dict[str, Any]:
-    """Create the run and start the batch in the background.
+    """Create the run and start (or queue) the batch.
     Returns the 202 body. Raises ValueError (prepare_batch) for a
-    bad request and RuntimeError when another batch is running."""
+    bad request and RuntimeError only when the waiting line is
+    full. A batch submitted while one runs is QUEUED — it starts
+    automatically when the running batch finishes — instead of
+    answering 409, so the user can hand out the next job while
+    one is still working. (start_scraper_batch runs
+    synchronously, with no await between the check and the add,
+    so the check-and-add is atomic on the event loop.)
+    """
     valid_urls, pre_failed, workers = prepare_batch(urls, worker_count)
-    if _active_batches:
+    # Refuse before creating the run when the waiting line is
+    # already full — a refused submission leaves nothing behind.
+    if _active_batches and len(_batch_queue) >= BATCH_MAX_QUEUED:
         raise RuntimeError(
-            "A batch scrape is already running. Please wait for it "
-            "to finish, then try again."
+            f"{BATCH_MAX_QUEUED} batches are already waiting in line. "
+            "Please wait for one to finish, then try again."
         )
     title = f"Batch scrape — {len(valid_urls)} site" + (
         "s" if len(valid_urls) != 1 else ""
@@ -287,13 +346,41 @@ def start_scraper_batch(urls: List[str], worker_count: Optional[int]) -> Dict[st
         progress=0,
     )
     batch_id = run["id"]
-    _active_batches.add(batch_id)
     initial = _empty_status(batch_id, len(valid_urls) + len(pre_failed), workers)
     initial["results"] = pre_failed
     summary = _summarize_results(pre_failed)
     initial["completed"] = len(pre_failed)
     initial["failed"] = len(pre_failed)
     initial["domainStats"] = summary["domainStats"]
+    if _active_batches:
+        position = len(_batch_queue) + 1
+        _batch_queue.append(
+            {
+                "batch_id": batch_id,
+                "urls": valid_urls,
+                "pre_failed": pre_failed,
+                "workers": workers,
+            }
+        )
+        initial["queuePosition"] = position
+        initial["stage"] = f"Queued — #{position} in line"
+        store.update_run(
+            batch_id,
+            result=initial,
+            stage=initial["stage"],
+        )
+        return {
+            "batch_id": batch_id,
+            "status": "queued",
+            "total": initial["total"],
+            "workers": workers,
+            "position": position,
+            "message": (
+                f"Queued — #{position} in line. It starts automatically "
+                "when the current batch finishes."
+            ),
+        }
+    _active_batches.add(batch_id)
     store.update_run(batch_id, result=initial)
     start_background(
         run_scraper_batch(batch_id, valid_urls, pre_failed, workers)
@@ -303,6 +390,7 @@ def start_scraper_batch(urls: List[str], worker_count: Optional[int]) -> Dict[st
         "status": "queued",
         "total": initial["total"],
         "workers": workers,
+        "position": None,
         "message": f"Batch started — scraping {len(valid_urls)} websites.",
     }
 
@@ -632,6 +720,8 @@ async def run_scraper_batch(
         )
     finally:
         _active_batches.discard(batch_id)
+        # Free the service for the next waiting batch, if any.
+        _drain_batch_queue()
 
 
 def _fail_batch(batch_id: str, status: Dict[str, Any], message: str, started: float) -> None:

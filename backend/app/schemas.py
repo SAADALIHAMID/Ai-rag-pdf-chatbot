@@ -123,7 +123,7 @@ class ScraperSiteResult(BaseModel):
 
 class ScraperBatchRequest(BaseModel):
     urls: List[str] = Field(..., description="Website URLs to scrape, one per line in the UI")
-    workerCount: Optional[int] = Field(None, description="Concurrent workers (1-16, like the tool's UI; default 4)")
+    workerCount: Optional[int] = Field(None, description="Concurrent workers (1-16, like the tool's UI; default 2)")
 
 
 class ScraperBatchStartResponse(BaseModel):
@@ -132,6 +132,9 @@ class ScraperBatchStartResponse(BaseModel):
     total: int
     workers: int
     message: str
+    # 1-based place in the waiting line when the batch was queued
+    # behind a running one; None when it started right away.
+    position: Optional[int] = None
 
 
 class ScraperBatchDomainStat(BaseModel):
@@ -167,6 +170,9 @@ class ScraperBatchStatus(BaseModel):
     error: Optional[str] = None
     startedAt: Optional[str] = None
     endedAt: Optional[str] = None
+    # 1-based place in the waiting line while the batch is queued
+    # behind a running one; None once it starts (or never queued).
+    queuePosition: Optional[int] = None
 
 
 class WebsiteScrapeRequest(BaseModel):
