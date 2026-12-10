@@ -9,6 +9,8 @@ import HistoryPanel from './components/HistoryPanel';
 import ChatWindow from './components/ChatWindow';
 import CitationDrawer from './components/CitationDrawer';
 import SummaryPanel from './components/SummaryPanel';
+import { TasksProvider } from './tasks';
+import { TaskToasts, TaskCenterButton } from './components/TaskCenter';
 import { initSession, checkHealth, fetchDocuments, listChatSessions, deleteChatSession } from './services/api';
 
 export default function App() {
@@ -135,6 +137,7 @@ export default function App() {
     : null;
 
   return (
+    <TasksProvider navigateTab={setSidebarTab}>
     <div className="h-screen w-screen app-shell text-slate-900 flex flex-col overflow-hidden relative font-sans bg-grid-pattern selection:bg-indigo-500 selection:text-white">
       
       {/* Ambient Top Glow Atmosphere */}
@@ -169,7 +172,7 @@ export default function App() {
             Mobile: slide-over panel above the chat (chat stays usable). */}
         <aside
           aria-label="Documents panel"
-          className={`transition-all duration-300 ease-in-out flex flex-col gap-3.5 ${
+          className={`transition-all duration-300 ease-in-out flex flex-col gap-3.5 min-h-0 ${
             isSidebarOpen
               ? 'w-80 lg:w-[350px] shrink-0 max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 max-lg:w-[86vw] max-lg:max-w-[340px] max-lg:bg-slate-50 max-lg:p-3 max-lg:shadow-2xl'
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
@@ -209,6 +212,16 @@ export default function App() {
             ))}
           </div>
 
+          {/* Panel area — the ONE scroll container for the sidebar.
+              Bug (10 Dec 2026, Saad's screenshot): the aside had no
+              overflow and no min-h-0, so tall panel content (CV score
+              + fixes + rebuilt-CV button) was cut off below the fold
+              with no way to reach it. The tab switcher above stays
+              fixed (shrink-0); this area scrolls by wheel, touch and
+              drag on desktop and in the mobile slide-over. Panels that
+              already scroll internally (Scraper, History) keep their
+              own scroller inside this one — no content is clipped. */}
+          <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
           {sidebarTab === 'research' ? (
             <ResearchPanel />
           ) : sidebarTab === 'cv' ? (
@@ -236,6 +249,7 @@ export default function App() {
               onSummarize={setSummaryDoc}
             />
           )}
+          </div>
         </aside>
 
         {/* Center/Right Column: Fact-Grounding Chat Interface */}
@@ -266,6 +280,13 @@ export default function App() {
       {summaryDoc && (
         <SummaryPanel doc={summaryDoc} onClose={() => setSummaryDoc(null)} />
       )}
+
+      {/* Global task center: completion toasts + floating task list.
+          Mounted once at app level so a toast can fire while the user
+          is on any tab — this is the "reports back when done" part. */}
+      <TaskToasts />
+      <TaskCenterButton />
     </div>
+    </TasksProvider>
   );
 }

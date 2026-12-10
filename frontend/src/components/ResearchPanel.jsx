@@ -10,7 +10,7 @@ import {
   Sparkles,
   ListChecks,
 } from 'lucide-react';
-import { streamResearch, startResearchJob } from '../services/api';
+import { useTasks } from '../tasks';
 
 /**
  * ResearchPanel — Phase 3 (Web Search Agent).
@@ -18,60 +18,43 @@ import { streamResearch, startResearchJob } from '../services/api';
  * searches the live web, reads the best pages, and writes a structured
  * report: Overview, Reviews, Menu & Prices, Competitors, AI Opportunity,
  * Sources. Steps stream live while it works.
+ *
+ * State lives in the app-level task center (tasks.jsx), NOT here:
+ * this panel unmounts on every tab switch, and the old local steps /
+ * report died with it. The provider runs the stream (foreground) or
+ * polls the job (background) and fires a toast when the report is
+ * ready — so the user can hand out the next task while this one works
+ * and is told when it finishes, like Muse in chat.
  */
 export default function ResearchPanel() {
   const [query, setQuery] = useState('');
   const [context, setContext] = useState('');
   const [background, setBackground] = useState(false);
-  const [stage, setStage] = useState('idle'); // idle | working | done | error
-  const [steps, setSteps] = useState([]);
-  const [report, setReport] = useState(null);
-  const [errorMessage, setErrorMessage] = useState(null);
-  const [backgroundNote, setBackgroundNote] = useState(null);
+  const { latestResearchTask: task, startResearch } = useTasks();
 
-  const handleSubmit = async () => {
+  // The latest research task, whatever tab the user is on. Re-attach
+  // on remount: a finished report is still here, a running job still
+  // streams its steps.
+  const stage =
+    !task || task.status === 'running'
+      ? task
+        ? 'working'
+        : 'idle'
+      : task.status === 'done'
+        ? 'done'
+        : 'error';
+  const steps = task?.steps || [];
+  const report = task?.report || null;
+  const errorMessage = task?.status === 'error' ? task.error : null;
+  const isBackgroundJob = Boolean(task?.jobId);
+
+  const handleSubmit = () => {
     const trimmed = query.trim();
     if (!trimmed || stage === 'working') return;
-    setErrorMessage(null);
-    setReport(null);
-    setSteps([]);
-    setBackgroundNote(null);
-    setStage('working');
-
-    // Background path: start a job and FREE the panel — the job
-    // keeps running on its own (see it in History), so the user
-    // can hand out the next task while this one works.
-    if (background) {
-      try {
-        const { job_id } = await startResearchJob(trimmed, context.trim() || null);
-        setBackgroundNote(
-          `Research started in the background (job ${String(job_id).slice(0, 12)}…) — it keeps running while you do other work. Find the report in History.`
-        );
-        setStage('idle');
-        return;
-      } catch (err) {
-        setErrorMessage(err.message || 'Research failed to start.');
-        setStage('error');
-        return;
-      }
-    }
-
-    await streamResearch(trimmed, context.trim() || null, {
-      onStep: (step) => {
-        if (step) setSteps((prev) => [...prev, step]);
-      },
-      onReport: (data) => {
-        setReport(data);
-        setStage('done');
-      },
-      onDone: () => {
-        setStage((prev) => (prev === 'working' ? 'done' : prev));
-      },
-      onError: (err) => {
-        setErrorMessage(err.message || 'Research failed.');
-        setStage('error');
-      },
-    });
+    // Fire and forget: the provider owns the stream / job polling and
+    // the completion toast. Nothing here awaits, so unmounting the
+    // panel mid-run loses nothing.
+    void startResearch(trimmed, context.trim() || null, background);
   };
 
   return (
@@ -150,12 +133,16 @@ export default function ResearchPanel() {
         </button>
       </div>
 
-      {/* Background job note — the job keeps running in History
-          while this panel is free for the next task. */}
-      {backgroundNote && stage !== 'working' && (
+      {/* Background job note — the job keeps running in the task
+          center while this panel is free; a toast reports when the
+          report is ready, and it is also saved in History. */}
+      {stage === 'working' && isBackgroundJob && (
         <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200 text-sky-800 text-xs leading-relaxed flex items-start gap-2">
           <Sparkles className="w-4 h-4 shrink-0 mt-0.5" />
-          <span className="font-medium">{backgroundNote}</span>
+          <span className="font-medium">
+            Research background me chal raha hai — khatam hote hi yahan
+            notification aayega. Report History me bhi mil jayegi.
+          </span>
         </div>
       )}
 
