@@ -81,15 +81,15 @@ export default function ResearchPanel() {
   };
 
   return (
-    <div className="bg-gradient-to-b from-sky-50/90 to-white rounded-2xl border border-sky-200/70 shadow-md shadow-sky-100/60 p-4 flex flex-col gap-3.5">
+    <div className="ui-card-tint ui-tint-sky flex flex-col gap-3.5">
       {/* Header */}
-      <div className="flex items-start gap-2.5">
-        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-sky-200">
+      <div className="ui-panel-head">
+        <div className="ui-panel-icon ui-ico-sky">
           <Globe className="w-5 h-5" />
         </div>
         <div className="min-w-0">
-          <h2 className="text-sm font-bold text-slate-900">Web Research</h2>
-          <p className="text-[11px] text-slate-500 leading-relaxed mt-0.5">
+          <h2 className="ui-panel-title">Web Research</h2>
+          <p className="ui-panel-sub">
             Name a restaurant, company, product or person — the agent
             researches it on the live web and writes a report with sources.
           </p>
@@ -98,7 +98,7 @@ export default function ResearchPanel() {
 
       {/* Query input */}
       <div className="flex flex-col gap-2">
-        <label htmlFor="research-query" className="text-[11px] font-semibold text-slate-600">
+        <label htmlFor="research-query" className="ui-section-label">
           Topic to research
         </label>
         <input
@@ -111,7 +111,7 @@ export default function ResearchPanel() {
           }}
           placeholder="e.g. Veracruz All Natural, Austin"
           disabled={stage === 'working'}
-          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:bg-slate-50"
+          className="ui-input"
         />
         <input
           id="research-context"
@@ -120,7 +120,7 @@ export default function ResearchPanel() {
           onChange={(e) => setContext(e.target.value)}
           placeholder="Extra context (optional) — e.g. focus on prices and opening hours"
           disabled={stage === 'working'}
-          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:bg-slate-50"
+          className="ui-input"
         />
       </div>
 
@@ -140,7 +140,7 @@ export default function ResearchPanel() {
           type="button"
           onClick={handleSubmit}
           disabled={!query.trim() || stage === 'working'}
-          className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-600 hover:to-cyan-600 disabled:bg-slate-300 text-white text-xs font-semibold shadow-md shadow-sky-200 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+          className="btn btn-sky"
         >
           {stage === 'working' ? (
             <>
@@ -174,7 +174,7 @@ export default function ResearchPanel() {
 
       {/* Error state */}
       {stage === 'error' && errorMessage && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
+        <div className="ui-alert-error">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span className="font-medium">{errorMessage}</span>
         </div>
@@ -184,13 +184,13 @@ export default function ResearchPanel() {
       {stage === 'done' && report && (
         <div className="flex flex-col gap-3 text-xs text-slate-700 leading-relaxed">
           <div>
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Overview</h3>
+            <h3 className="ui-section-label mb-1">Overview</h3>
             <p className="whitespace-pre-wrap">{report.overview || 'Not found'}</p>
           </div>
 
           {(report.reviews_good?.length > 0 || report.reviews_bad?.length > 0) && (
             <div>
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Reviews</h3>
+              <h3 className="ui-section-label mb-1">Reviews</h3>
               {report.reviews_good?.map((item, i) => (
                 <p key={`g${i}`} className="flex items-start gap-1.5 mt-0.5">
                   <ThumbsUp className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
@@ -207,13 +207,13 @@ export default function ResearchPanel() {
           )}
 
           <div>
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Menu &amp; Prices</h3>
+            <h3 className="ui-section-label mb-1">Menu &amp; Prices</h3>
             <p className="whitespace-pre-wrap">{report.menu_prices || 'Not found'}</p>
           </div>
 
           {report.competitors?.length > 0 && (
             <div>
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Competitors</h3>
+              <h3 className="ui-section-label mb-1">Competitors</h3>
               <ul className="space-y-0.5">
                 {report.competitors.map((item, i) => (
                   <li key={i} className="flex items-start gap-1.5">
@@ -226,7 +226,7 @@ export default function ResearchPanel() {
           )}
 
           <div>
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1 flex items-center gap-1.5">
+            <h3 className="ui-section-label mb-1 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-indigo-600" /> AI Opportunity
             </h3>
             <p className="whitespace-pre-wrap">{report.ai_opportunity || 'Not found'}</p>
@@ -234,7 +234,7 @@ export default function ResearchPanel() {
 
           {report.sources?.length > 0 && (
             <div>
-              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Sources</h3>
+              <h3 className="ui-section-label mb-1">Sources</h3>
               <ul className="space-y-1">
                 {report.sources.map((src, i) => (
                   <li key={i}>
@@ -253,7 +253,7 @@ export default function ResearchPanel() {
             </div>
           )}
 
-          <p className="text-[11px] text-slate-400">
+          <p className="text-[11px] text-slate-500">
             {report.searches || 0} searches · {report.pages_read || 0} pages read
           </p>
         </div>

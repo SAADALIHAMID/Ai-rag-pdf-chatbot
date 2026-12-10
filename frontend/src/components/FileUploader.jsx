@@ -166,29 +166,29 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
   const getFileBadge = (filename) => {
     const ext = filename?.split('.').pop()?.toLowerCase();
     if (ext === 'pdf') {
-      return <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">PDF</span>;
+      return <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">PDF</span>;
     }
     if (ext === 'txt') {
-      return <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">TXT</span>;
+      return <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">TXT</span>;
     }
-    return <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">DOC</span>;
+    return <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">DOC</span>;
   };
 
   return (
     <div className="h-full flex flex-col gap-3.5">
       
       {/* 1. Drag & Drop Card */}
-      <div className="bg-gradient-to-b from-indigo-50/80 to-white rounded-2xl border border-indigo-200/70 shadow-md shadow-indigo-100/60 p-4 flex flex-col shrink-0">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center space-x-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 text-white flex items-center justify-center shadow-md shadow-indigo-200">
-              <UploadCloud className="w-4 h-4" />
-            </div>
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+      <div className="ui-card-tint ui-tint-indigo flex flex-col shrink-0">
+        <div className="ui-panel-head mb-3">
+          <div className="ui-panel-icon ui-ico-indigo">
+            <UploadCloud className="w-4 h-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="ui-panel-title">
               Document Ingestion
             </h2>
           </div>
-          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+          <span className="ui-chip ui-chip-slate font-mono shrink-0">
             Fast Ingestion
           </span>
         </div>
@@ -208,11 +208,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
               fileInputRef.current?.click();
             }
           }}
-          className={`border-2 border-dashed rounded-xl p-5 text-center cursor-pointer transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:border-indigo-500 ${
-            isDragging
-              ? 'border-indigo-500 bg-indigo-50/60 scale-[0.99]'
-              : 'border-slate-200/90 hover:border-indigo-400 bg-slate-50/60 hover:bg-indigo-50/30'
-          }`}
+          className={`ui-dropzone ${isDragging ? 'is-dragging' : ''}`}
         >
           <input
             ref={fileInputRef}
@@ -239,9 +235,9 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
           </p>
 
           <div className="flex items-center justify-center gap-1.5 mt-2.5">
-            <span className="text-[9px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.PDF</span>
-            <span className="text-[9px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.TXT</span>
-            <span className="text-[9px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.MD</span>
+            <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.PDF</span>
+            <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.TXT</span>
+            <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-600">.MD</span>
           </div>
         </div>
 
@@ -256,9 +252,9 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                 {progressState.progress || 0}%
               </span>
             </div>
-            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+            <div className="ui-progress">
               <div
-                className="bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 h-1.5 rounded-full transition-all duration-300"
+                className="ui-progress-fill ui-progress-indigo"
                 style={{ width: `${progressState.progress || 5}%` }}
               />
             </div>
@@ -267,7 +263,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
 
         {/* Error Alert */}
         {errorMessage && (
-          <div className="mt-3 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
+          <div className="ui-alert-error mt-3">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span className="font-medium">{errorMessage}</span>
           </div>
@@ -275,17 +271,17 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
       </div>
 
       {/* 1b. Add from URL — website scraper */}
-      <div className="bg-gradient-to-b from-sky-50/80 to-white rounded-2xl border border-sky-200/70 shadow-md shadow-sky-100/60 p-4 flex flex-col shrink-0">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center space-x-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-sky-500 to-cyan-500 text-white flex items-center justify-center shadow-md shadow-sky-200">
-              <Globe className="w-4 h-4" />
-            </div>
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+      <div className="ui-card-tint ui-tint-sky flex flex-col shrink-0">
+        <div className="ui-panel-head mb-3">
+          <div className="ui-panel-icon ui-ico-sky">
+            <Globe className="w-4 h-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="ui-panel-title">
               Add from URL
             </h2>
           </div>
-          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 border border-sky-200">
+          <span className="ui-chip ui-chip-sky shrink-0">
             Website Scraper
           </span>
         </div>
@@ -307,14 +303,14 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
               placeholder="https://example.com"
               aria-label="Website URL to scrape"
               disabled={isScraping}
-              className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:border-sky-500 disabled:opacity-60"
+              className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 placeholder:text-slate-400 shadow-sm transition-all focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 disabled:opacity-60"
             />
           </div>
           <button
             type="button"
             onClick={handleScrapeUrl}
             disabled={isScraping}
-            className="shrink-0 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-cyan-500 text-white text-xs font-bold shadow-md shadow-sky-200 hover:from-sky-600 hover:to-cyan-600 transition-all disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 flex items-center gap-1.5"
+            className="btn btn-sky shrink-0 px-3.5 py-2"
           >
             {isScraping ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -338,9 +334,9 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                 {scrapeProgress.progress || 0}%
               </span>
             </div>
-            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+            <div className="ui-progress">
               <div
-                className="bg-gradient-to-r from-sky-500 via-cyan-500 to-teal-500 h-1.5 rounded-full transition-all duration-300"
+                className="ui-progress-fill ui-progress-sky"
                 style={{ width: `${scrapeProgress.progress || 5}%` }}
               />
             </div>
@@ -348,7 +344,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
         )}
 
         {scrapeError && (
-          <div className="mt-3 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center space-x-2">
+          <div className="ui-alert-error mt-3">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span className="font-medium">{scrapeError}</span>
           </div>
@@ -382,17 +378,17 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
       </div>
 
       {/* 2. Documents Registry List */}
-      <div className="bg-gradient-to-b from-indigo-50/60 to-white rounded-2xl border border-indigo-200/70 shadow-md shadow-indigo-100/60 p-4 flex-1 flex flex-col min-h-0 overflow-hidden">
-        <div className="flex items-center justify-between mb-3 shrink-0">
-          <div className="flex items-center space-x-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-500 text-white flex items-center justify-center shadow-md shadow-emerald-200">
-              <Database className="w-4 h-4" />
-            </div>
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+      <div className="ui-card-tint ui-tint-indigo flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div className="ui-panel-head mb-3 shrink-0">
+          <div className="ui-panel-icon ui-ico-emerald">
+            <Database className="w-4 h-4" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="ui-panel-title">
               Active Documents
             </h2>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+          <span className="ui-chip ui-chip-emerald font-mono shrink-0">
             {documents?.length || 0} Indexed
           </span>
         </div>
@@ -445,7 +441,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                           </p>
                           {getFileBadge(doc.filename)}
                           {doc.source_type === 'website' && (
-                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200" title={doc.source_url || 'Scraped website'}>
+                            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200" title={doc.source_url || 'Scraped website'}>
                               WEB
                             </span>
                           )}
@@ -470,7 +466,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                         }}
                         aria-label={`Summarize ${doc.filename}`}
                         title="Summarize this document"
-                        className="max-sm:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                        className="max-sm:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 p-2 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                       </button>
@@ -478,7 +474,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                         type="button"
                         onClick={(e) => handleDelete(e, doc.doc_id)}
                         aria-label={isConfirmingDelete ? `Confirm delete ${doc.filename}` : `Delete ${doc.filename}`}
-                        className="max-sm:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                        className="max-sm:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -495,14 +491,14 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
                         <button
                           type="button"
                           onClick={(e) => handleDelete(e, doc.doc_id)}
-                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                          className="btn-sub bg-rose-600 text-white hover:bg-rose-700 focus-visible:ring-rose-500"
                         >
                           Delete
                         </button>
                         <button
                           type="button"
                           onClick={handleCancelDelete}
-                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                          className="btn-sub btn-secondary"
                         >
                           Cancel
                         </button>
@@ -513,10 +509,10 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
               );
             })
           ) : (
-            <div className="text-center py-10 text-slate-400">
-              <FileText className="w-8 h-8 mx-auto mb-2 opacity-30 text-slate-400" />
-              <p className="text-xs font-medium">No documents indexed</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">Upload a PDF above to begin querying.</p>
+            <div className="ui-empty">
+              <FileText className="ui-empty-icon" />
+              <p className="ui-empty-title">No documents indexed</p>
+              <p className="ui-empty-hint">Upload a PDF above to begin querying.</p>
             </div>
           )}
         </div>

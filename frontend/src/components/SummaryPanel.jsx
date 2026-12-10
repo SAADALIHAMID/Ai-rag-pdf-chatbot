@@ -101,7 +101,7 @@ export default function SummaryPanel({ doc, onClose }) {
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-3 shrink-0">
           <div className="flex items-start space-x-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-violet-200">
+            <div className="ui-panel-icon ui-ico-indigo">
               <Sparkles className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -116,7 +116,7 @@ export default function SummaryPanel({ doc, onClose }) {
             type="button"
             onClick={onClose}
             aria-label="Close summary"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 shrink-0"
+            className="btn-icon"
           >
             <X className="w-4 h-4" />
           </button>
@@ -150,7 +150,7 @@ export default function SummaryPanel({ doc, onClose }) {
                   type="button"
                   onClick={handleCopy}
                   aria-label="Copy summary"
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-600 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  className="btn-sub btn-ghost"
                 >
                   {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   {copied ? 'Copied' : 'Copy'}
@@ -159,7 +159,7 @@ export default function SummaryPanel({ doc, onClose }) {
                   type="button"
                   onClick={handleGenerate}
                   aria-label="Regenerate summary"
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-600 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  className="btn-sub btn-ghost"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Regenerate
@@ -186,21 +186,21 @@ export default function SummaryPanel({ doc, onClose }) {
               ))}
             </div>
           ) : errorMessage ? (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
+            <div className="ui-alert-error">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span className="font-medium">{errorMessage}</span>
             </div>
           ) : !summary ? (
-            <div className="text-center py-12">
-              <Sparkles className="w-8 h-8 mx-auto mb-3 text-violet-300" />
-              <p className="text-sm font-semibold text-slate-700">No summary yet</p>
-              <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto leading-relaxed">
+            <div className="ui-empty">
+              <Sparkles className="ui-empty-icon text-violet-300" />
+              <p className="ui-empty-title">No summary yet</p>
+              <p className="ui-empty-hint">
                 Generate a short, concise summary of this document. It is saved, so the next time it loads instantly.
               </p>
               <button
                 type="button"
                 onClick={handleGenerate}
-                className="mt-4 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-600 hover:to-violet-600 text-white text-xs font-semibold shadow-md shadow-violet-200 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                className="btn btn-indigo mt-4"
               >
                 Generate Summary
               </button>
@@ -208,13 +208,13 @@ export default function SummaryPanel({ doc, onClose }) {
           ) : (
             <>
               <section>
-                <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">TL;DR</h3>
+                <h3 className="ui-section-label mb-1.5">TL;DR</h3>
                 <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-line">{summary.tldr}</p>
               </section>
 
               {summary.key_points?.length > 0 && (
                 <section>
-                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 flex items-center gap-1.5">
+                  <h3 className="ui-section-label mb-1.5 flex items-center gap-1.5">
                     <ListChecks className="w-3.5 h-3.5 text-indigo-600" /> Key Points
                   </h3>
                   <ul className="space-y-1.5">
@@ -230,7 +230,7 @@ export default function SummaryPanel({ doc, onClose }) {
 
               {summary.numbers_dates?.length > 0 && (
                 <section>
-                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 flex items-center gap-1.5">
+                  <h3 className="ui-section-label mb-1.5 flex items-center gap-1.5">
                     <CalendarClock className="w-3.5 h-3.5 text-indigo-600" /> Numbers &amp; Dates
                   </h3>
                   <ul className="space-y-1.5">
@@ -246,7 +246,7 @@ export default function SummaryPanel({ doc, onClose }) {
 
               {summary.action_items?.length > 0 && (
                 <section>
-                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Action Items</h3>
+                  <h3 className="ui-section-label mb-1.5">Action Items</h3>
                   <ul className="space-y-1.5">
                     {summary.action_items.map((item, i) => (
                       <li key={i} className="text-[13px] text-slate-700 leading-relaxed flex gap-2">
@@ -258,7 +258,7 @@ export default function SummaryPanel({ doc, onClose }) {
                 </section>
               )}
 
-              <p className="text-[11px] text-slate-400 pt-2 border-t border-slate-100">
+              <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
                 {summary.cached ? 'Loaded from cache' : 'Freshly generated'} • {summary.chunks_used}/{summary.chunk_count} chunks
                 {summary.model ? ` • ${summary.model}` : ''}
               </p>

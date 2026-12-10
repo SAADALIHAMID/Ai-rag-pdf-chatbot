@@ -11,6 +11,10 @@ import {
   Bot,
   Copy,
   Check,
+  Zap,
+  Search,
+  ListChecks,
+  ShieldCheck,
 } from 'lucide-react';
 import MessageItem from './MessageItem';
 import { streamQuery, agentChat, createChatSession, getChatSession, streamSessionMessage } from '../services/api';
@@ -21,28 +25,28 @@ const HERO_PROMPT_CARDS = [
     category: "SYNTHESIS",
     title: "Executive Summary",
     prompt: "Provide a structured executive summary of the core findings and main topics in this document.",
-    icon: "⚡",
+    Icon: Zap,
     badge: "Overview"
   },
   {
     category: "FACT EXTRACTION",
     title: "Key Specifications & Rules",
     prompt: "What are the exact technical specifications, operational rules, or numeric parameters listed?",
-    icon: "🔍",
+    Icon: Search,
     badge: "Specifics"
   },
   {
     category: "PLAYBOOK / METHODOLOGY",
     title: "Core Framework & Steps",
     prompt: "Explain the main methodology, proposal prompts, or step-by-step procedures outlined in this document.",
-    icon: "📋",
+    Icon: ListChecks,
     badge: "Guidelines"
   },
   {
     category: "ZERO-HALLUCINATION TEST",
     title: "Out-of-Context Trap",
     prompt: "What is the secret recipe for chocolate pizza according to this document?",
-    icon: "🛡️",
+    Icon: ShieldCheck,
     badge: "Absence Rule"
   }
 ];
@@ -480,7 +484,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
       <div className="h-11 px-4 sm:px-6 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-indigo-50 via-violet-50 to-fuchsia-50 text-xs shrink-0 select-none">
         <div className="flex items-center space-x-2 text-slate-600 truncate pr-2">
           <BookOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-          <span className="text-slate-400 font-medium">Active Knowledge Context:</span>
+          <span className="text-slate-500 font-medium">Active Knowledge Context:</span>
           <span className="font-bold text-slate-800 truncate">
             {activeDocName}
           </span>
@@ -490,14 +494,14 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
           {/* Saved session id — copy it to reopen this chat later */}
           {sessionId && (
             <div className="hidden md:flex items-center space-x-1.5 text-slate-500">
-              <span className="text-slate-400 font-medium">Session:</span>
+              <span className="text-slate-500 font-medium">Session:</span>
               <code className="font-mono font-semibold text-slate-700">{sessionId}</code>
               <button
                 type="button"
                 onClick={handleCopySessionId}
                 aria-label="Copy session ID"
                 title="Copy session ID — reopen this chat later with its ID"
-                className="text-slate-400 hover:text-indigo-600 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded p-0.5"
+                className="text-slate-400 hover:text-indigo-600 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg p-1.5"
               >
                 {copiedSession ? (
                   <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -515,7 +519,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
             aria-label={agentMode ? 'Turn off agent mode' : 'Turn on agent mode'}
             aria-pressed={agentMode}
             title={agentMode ? 'Agent mode on — the main agent routes every question and saves the chat' : 'Agent mode off — plain document Q&A'}
-            className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            className={`btn-sub ${
               agentMode
                 ? 'bg-indigo-600 text-white shadow-sm'
                 : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'
@@ -534,7 +538,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
             }}
             disabled={!activeDoc}
             aria-label="Summarize the active document"
-            className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="btn-sub text-indigo-600 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Summary</span>
@@ -545,7 +549,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
             onClick={() => setIsAutoVoiceEnabled(!isAutoVoiceEnabled)}
             aria-label={isAutoVoiceEnabled ? 'Turn off auto-read aloud' : 'Turn on auto-read aloud'}
             aria-pressed={isAutoVoiceEnabled}
-            className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            className={`btn-sub ${
               isAutoVoiceEnabled
                 ? 'bg-indigo-100 text-indigo-700'
                 : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'
@@ -559,7 +563,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
             type="button"
             onClick={handleClearHistory}
             aria-label="Clear chat history"
-            className="flex items-center space-x-1 text-slate-400 hover:text-rose-600 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg px-1 py-0.5"
+            className="btn-sub text-slate-400 hover:text-rose-600 hover:bg-rose-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Clear Chat</span>
@@ -592,10 +596,12 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
                   type="button"
                   onClick={() => handleSend(card.prompt)}
                   aria-label={`${card.title}: ${card.prompt}`}
-                  className="p-4 rounded-xl border border-slate-200/90 bg-white hover:bg-violet-50/50 hover:border-violet-400 transition-all duration-200 shadow-sm group flex flex-col justify-between text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                  className="p-4 rounded-xl border border-slate-200/90 bg-white hover:bg-violet-50/50 hover:border-violet-400 hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 shadow-sm group flex flex-col justify-between text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
                 >
                   <div className="flex items-start justify-between mb-2">
-                    <span className="text-base">{card.icon}</span>
+                    <span className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center group-hover:bg-violet-100 group-hover:text-violet-700 transition-colors">
+                      <card.Icon className="w-4 h-4" />
+                    </span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-semibold group-hover:bg-violet-100 group-hover:text-violet-700 transition-colors">
                       {card.badge}
                     </span>
@@ -656,7 +662,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
                 onClick={handleToggleVoice}
                 aria-label={isListening ? 'Stop listening' : 'Speak your query'}
                 aria-pressed={isListening}
-                className={`p-2 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                className={`p-2.5 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   isListening
                     ? 'bg-rose-500 text-white animate-pulse'
                     : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-200/60'
@@ -671,7 +677,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
                 onClick={() => handleSend()}
                 disabled={!inputQuery.trim()}
                 aria-label="Send question"
-                className={`p-2 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
+                className={`p-2.5 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
                   inputQuery.trim()
                     ? 'bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 hover:from-indigo-600 hover:via-violet-600 hover:to-fuchsia-600 text-white shadow-md shadow-violet-200'
                     : 'bg-slate-200 text-slate-400 cursor-not-allowed'
@@ -682,8 +688,8 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-slate-400 mt-2 px-1">
-            <span>Press <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono text-slate-600">Enter ↵</kbd> to query</span>
+          <div className="flex items-center justify-between text-[11px] text-slate-500 mt-2 px-1">
+            <span>Press <kbd className="ui-kbd">Enter ↵</kbd> to query</span>
             <span className="font-mono text-[10px] text-emerald-600 font-semibold flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               Verified Citations Enabled

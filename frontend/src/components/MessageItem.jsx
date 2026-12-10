@@ -51,7 +51,7 @@ export default function MessageItem({ message, onOpenCitations }) {
               <User className="w-4 h-4" />
             </div>
           ) : (
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-indigo-700 text-white flex items-center justify-center shadow-sm">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 text-white flex items-center justify-center shadow-sm">
               <Bot className="w-4 h-4" />
             </div>
           )}
@@ -61,7 +61,7 @@ export default function MessageItem({ message, onOpenCitations }) {
         <div className="flex flex-col space-y-1.5 min-w-0">
           
           {/* Metadata Row */}
-          <div className={`flex items-center space-x-2 text-[11px] ${isUser ? 'justify-end text-slate-400' : 'text-slate-500'}`}>
+          <div className={`flex items-center space-x-2 text-[11px] ${isUser ? 'justify-end text-slate-500' : 'text-slate-500'}`}>
             <span className="font-bold text-slate-700">
               {isUser ? 'You' : 'DocuMind Verified AI'}
             </span>
@@ -78,7 +78,7 @@ export default function MessageItem({ message, onOpenCitations }) {
             className={`p-4 sm:p-5 rounded-2xl text-xs sm:text-sm leading-relaxed ${
               isUser
                 ? 'bg-slate-900 text-white shadow-sm rounded-tr-sm'
-                : 'bg-white text-slate-800 border border-indigo-100 shadow-sm rounded-tl-sm'
+                : 'bg-white text-slate-800 border border-slate-200/80 shadow-sm rounded-tl-sm'
             }`}
           >
             {/* Answer Text */}
@@ -109,7 +109,7 @@ export default function MessageItem({ message, onOpenCitations }) {
                   </span>
                 </div>
               ) : (
-                <span className="text-slate-400 italic">No content</span>
+                <span className="text-slate-500 italic">No content</span>
               )}
             </div>
 
@@ -175,7 +175,7 @@ export default function MessageItem({ message, onOpenCitations }) {
                     onClick={handleToggleSpeak}
                     aria-label={isSpeakingThis ? 'Stop reading aloud' : 'Read response aloud'}
                     aria-pressed={isSpeakingThis}
-                    className="p-1.5 rounded-lg hover:text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                    className="p-2 rounded-lg hover:text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   >
                     {isSpeakingThis ? <VolumeX className="w-3.5 h-3.5 text-indigo-600" /> : <Volume2 className="w-3.5 h-3.5" />}
                   </button>
@@ -183,7 +183,7 @@ export default function MessageItem({ message, onOpenCitations }) {
                     type="button"
                     onClick={handleCopy}
                     aria-label={copied ? 'Response copied' : 'Copy response'}
-                    className="p-1.5 rounded-lg hover:text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                    className="p-2 rounded-lg hover:text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   >
                     {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   </button>
