@@ -28,7 +28,8 @@ class AgentState(TypedDict, total=False):
     web_results: Annotated[List[Dict[str, Any]], operator.add]
     # The agent node's draft answer, before fact-checking.
     draft: str
-    # Router's decision: qa | summary | research | compare.
+    # Router's decision: qa | summary | research | compare |
+    # general_chat | scrape.
     intent: str
     # The research report dict (researcher node only).
     report: Optional[Dict[str, Any]]

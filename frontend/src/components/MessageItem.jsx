@@ -119,6 +119,11 @@ export default function MessageItem({ message, onOpenCitations }) {
               <div className="mt-3 rounded-xl bg-slate-50 border border-slate-100 p-3">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                   Agent steps{message.intent ? ` · ${message.intent}` : ''}
+                  {message.cached && (
+                    <span className="ml-2 normal-case tracking-normal px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-700 font-semibold">
+                      Cached — no LLM call
+                    </span>
+                  )}
                 </p>
                 <ul className="space-y-1">
                   {message.agentSteps.map((step, i) => (

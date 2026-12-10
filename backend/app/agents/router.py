@@ -5,10 +5,19 @@ The user asks anything in plain words; the LangGraph decides what runs:
   START -> router -> one agent node -> fact_checker -> synthesizer -> END
 
   router:      LLM classification (qa / summary / research /
-               compare / general_chat), with plain heuristics as a fallback when the
-               classification call fails or the JSON is malformed.
+               compare / general_chat / scrape), with plain heuristics
+               as a fallback when the classification call fails or the
+               JSON is malformed. Scrape commands are detected
+               deterministically BEFORE the LLM — a plain-words
+               "scrap tkxel.com" must never be misrouted to qa or
+               general chat.
   qa_agent:    the existing RAG pipeline (hybrid_retriever + reranker +
                strict guardrail prompt) — answers from uploaded documents.
+  scraper_agent: scrapes a website the user named in chat into a
+               searchable document (the existing single-URL flow),
+               then the user can ask about it right there. Skips the
+               fact-checker like general chat — its draft is a status
+               report, not document claims.
   summary_agent: Phase 1 generate_summary for the active document.
   research_agent: Phase 3 researcher (live web research + report).
   compare_agent: Phase 1 summaries of two documents, then an LLM
@@ -31,6 +40,8 @@ import asyncio
 import json
 import logging
 import re
+import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from langgraph.graph import END, START, StateGraph
@@ -39,21 +50,32 @@ from app.agents.factcheck import fact_check
 from app.agents.general_chat import run_general_chat
 from app.agents.researcher import report_to_markdown, run_research
 from app.agents.state import AgentState
+from app.answer_cache import get_cached_answer, store_answer
+from app.celery_app import execute_ingestion_pipeline
 from app.config import settings
 from app.hybrid_retriever import hybrid_retriever
 from app.llm import llm_client
+from app.parser import calculate_md5
 from app.reranker import reranker
+from app.scraper_client import (
+    ScraperNotConfiguredError,
+    ScraperServiceError,
+    WebsiteScrapeError,
+    find_website_doc,
+    scrape_website,
+    validate_url,
+)
 from app.summarizer import DocumentNotFoundError, generate_summary
 from app.vectorstore import vector_store
 
 logger = logging.getLogger(__name__)
 
-INTENTS = ("qa", "summary", "research", "compare", "general_chat")
+INTENTS = ("qa", "summary", "research", "compare", "general_chat", "scrape")
 
 ROUTER_SYSTEM_PROMPT = (
     "You route a user's message to exactly one specialist agent. Reply "
     "with JSON only: {\"intent\": \"<one of qa, summary, "
-    "research, compare, general_chat>\"}. No other "
+    "research, compare, general_chat, scrape>\"}. No other "
     "text.\n\n"
     "Intents:\n"
     "- qa: a question about an uploaded document (facts, numbers, rules, "
@@ -64,6 +86,10 @@ ROUTER_SYSTEM_PROMPT = (
     "restaurant, product, person, or current information not in a document).\n"
     "- compare: the user wants two documents compared ('compare', "
     "'difference between', 'versus', 'vs').\n"
+    "- scrape: the user explicitly asks to SCRAPE a website "
+    "('scrape tkxel.com', 'scrap this website', 'is website ko "
+    "scrape karo'). Only an explicit scrape command is 'scrape' — "
+    "a QUESTION about a site that is already scraped is 'qa'.\n"
     "- general_chat: a general question or chat that is NOT about an "
     "uploaded document, a summary, or fresh web facts "
     "— greetings, small talk, questions about the assistant itself "
@@ -149,6 +175,103 @@ def _explicit_web_request(question: str) -> bool:
     return any(pattern in text for pattern in _EXPLICIT_WEB_PATTERNS)
 
 
+# --- Scrape commands (PR #26) -------------------------------------------
+# "scrap tkxel.com" used to route to qa (the tkxel doc existed) or
+# general chat and spin "Agent is working" forever — the chat had no
+# scrape tool at all. A scrape command is now detected
+# deterministically, before the LLM ever sees the message, so it
+# cannot be misrouted.
+
+# A URL/domain token: scheme optional, host must end in an
+# alphabetic TLD (so "version 2.0" is not a URL), optional port
+# and path. validate_url does the real vetting (DNS + SSRF guard);
+# this only finds the candidate.
+_URL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?"
+    r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
+    r"\.[a-z]{2,}"
+    r"(?::\d+)?(?:/[^\s\"'<>]*)?",
+    re.IGNORECASE,
+)
+
+_SCRAPE_VERB_RE = re.compile(r"\bscrap(?:e|ing)?\b", re.IGNORECASE)
+
+# "scrape this website" / "is website ko scrape karo" — a scrape
+# command with no URL yet (the node asks which URL, or uses the
+# attached website document).
+_SCRAPE_THIS_PATTERNS = (
+    "this website",
+    "this site",
+    "this url",
+    "is website",
+    "ye website",
+    "is site",
+    "website ko",
+    "site ko",
+)
+
+# Imperative / request phrasing — "scrape karo", "please scrape".
+_SCRAPE_REQUEST_PATTERNS = (
+    "karo",
+    "kar do",
+    "please",
+    "can you",
+    "i want",
+    "mujhe",
+    "karna",
+)
+
+
+def extract_scrape_url(question: str) -> Optional[str]:
+    """First URL/domain token in the message, trailing punctuation
+    stripped — "tkxel.com", "https://example.com/page",
+    "example.com:8080". None when there is no URL-like token.
+    An email address is not a URL (a token preceded by '@' is
+    skipped)."""
+    text = question or ""
+    for match in _URL_RE.finditer(text):
+        if match.start() > 0 and text[match.start() - 1] == "@":
+            continue
+        candidate = match.group(0).rstrip(".,?!;:'\"")
+        if candidate:
+            return candidate
+    return None
+
+
+def _is_scrape_command(question: str) -> bool:
+    """An explicit scrape COMMAND — not a question about scraping
+    ("what is web scraping?" has the verb but no URL, no 'this
+    website', no imperative, so it stays general chat)."""
+    text = (question or "").lower()
+    if not _SCRAPE_VERB_RE.search(text):
+        return False
+    if extract_scrape_url(question) is not None:
+        return True
+    if any(pattern in text for pattern in _SCRAPE_THIS_PATTERNS):
+        return True
+    return any(pattern in text for pattern in _SCRAPE_REQUEST_PATTERNS)
+
+
+def _attached_website_url(doc_ids: Optional[List[str]]) -> Optional[str]:
+    """The source URL of an attached website document, if any —
+    so "scrape this website" with a scraped site open means that
+    site (re-scrape it, or rather return the existing doc)."""
+    if not doc_ids:
+        return None
+    try:
+        docs = {
+            d.get("doc_id"): d for d in vector_store.get_all_documents()
+        }
+    except Exception:
+        return None
+    for doc_id in doc_ids:
+        doc = docs.get(doc_id) or {}
+        if doc.get("source_type") == "website" and doc.get("source_url"):
+            return doc["source_url"]
+    return None
+
+
 def _attached_doc_names(doc_ids: Optional[List[str]]) -> List[str]:
     """Filenames of the attached documents (fall back to the raw id
     when the document is not in the index)."""
@@ -167,6 +290,8 @@ def _attached_doc_names(doc_ids: Optional[List[str]]) -> List[str]:
 def _heuristic_intent(question: str, has_docs: bool) -> str:
     """Plain fallback when the LLM classification fails."""
     text = (question or "").lower()
+    if _is_scrape_command(question):
+        return "scrape"
     if "compar" in text or " vs " in text or "versus" in text or "difference between" in text:
         return "compare"
     if "summar" in text or "tldr" in text or "key points" in text:
@@ -203,7 +328,14 @@ def _classify(
     guard forces ``qa`` when a document is attached and the question is
     not clearly about something else. Without an attached document the
     behaviour is unchanged: general questions stay general_chat / web.
+
+    A scrape command is detected deterministically FIRST, before the
+    LLM: "scrap tkxel.com" must reach the scraper agent even when a
+    document is attached (the old doc-attached override would have
+    forced it to qa).
     """
+    if _is_scrape_command(question):
+        return {"intent": "scrape"}
     doc_names = _attached_doc_names(doc_ids)
     system_prompt = ROUTER_SYSTEM_PROMPT
     if doc_names:
@@ -265,6 +397,7 @@ def router_node(state: AgentState) -> Dict[str, Any]:
         "research": "web research",
         "compare": "document comparison",
         "general_chat": "general chat",
+        "scrape": "website scraping",
     }.get(intent, intent)
     return {
         "intent": intent,
@@ -491,6 +624,135 @@ def compare_node(state: AgentState) -> Dict[str, Any]:
     }
 
 
+def _safe_filename(filename: str) -> str:
+    """Same allowlist as main._safe_filename (kept local to avoid
+    a main -> router import cycle)."""
+    base = Path(filename or "website").name
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    return safe or "website"
+
+
+def scrape_node(state: AgentState) -> Dict[str, Any]:
+    """Scrape a website the user named, into a searchable document.
+
+    Reuses the existing single-URL flow (scraper_client +
+    execute_ingestion_pipeline) — no new scraper. The scrape runs
+    inside this agent run and streams progress steps, so the user
+    sees "Scraping tkxel.com…" instead of silence; the final
+    answer reports the document name + doc_id, and the site is
+    askable in this same chat immediately afterwards. URL dedupe
+    (find_website_doc) answers instantly when the site was already
+    scraped — no Puppeteer run, no re-embedding. Skips the
+    fact-checker (its draft is a status report, not document
+    claims) and goes straight to the synthesizer.
+    """
+    question = state.get("question", "")
+    doc_ids = state.get("doc_ids") or []
+    url = extract_scrape_url(question) or _attached_website_url(doc_ids)
+    if url is None:
+        return {
+            "draft": (
+                "Which website should I scrape? Paste the URL — "
+                "or just the domain, e.g. tkxel.com."
+            ),
+            "steps": [
+                _step(
+                    "scraper_agent",
+                    "No website in the message — asked which URL to scrape.",
+                )
+            ],
+        }
+    try:
+        url = validate_url(url)
+    except WebsiteScrapeError as exc:
+        return {
+            "draft": str(exc),
+            "steps": [_step("scraper_agent", f"That URL is not usable: {exc}")],
+        }
+    existing = find_website_doc(url)
+    if existing is not None:
+        chunks = vector_store.get_all_chunks_for_doc(existing["doc_id"])
+        return {
+            "draft": (
+                f"That website is already scraped — "
+                f"'{existing.get('filename', url)}' is in your documents. "
+                "Ask me anything about it."
+            ),
+            "chunks": chunks,
+            "steps": [
+                _step(
+                    "scraper_agent",
+                    f"Already scraped — found '{existing.get('filename', url)}' "
+                    f"({existing['doc_id']}), no re-scrape needed.",
+                )
+            ],
+        }
+    try:
+        details, doc_text = asyncio.run(scrape_website(url))
+    except (ScraperNotConfiguredError, ScraperServiceError) as exc:
+        return {
+            "draft": str(exc),
+            "steps": [_step("scraper_agent", f"Scraping failed: {exc}")],
+        }
+    text_bytes = doc_text.encode("utf-8")
+    file_hash = calculate_md5(text_bytes)
+    # Same content already indexed under another URL? Instant hit.
+    cache_hit = vector_store.check_hash_exists(file_hash)
+    if cache_hit:
+        chunks = vector_store.get_all_chunks_for_doc(cache_hit["doc_id"])
+        return {
+            "draft": (
+                f"That website is already scraped — "
+                f"'{cache_hit.get('filename', url)}' is in your documents. "
+                "Ask me anything about it."
+            ),
+            "chunks": chunks,
+            "steps": [
+                _step(
+                    "scraper_agent",
+                    f"Already indexed ({cache_hit['doc_id']}) — loaded instantly.",
+                )
+            ],
+        }
+    doc_id = f"doc_{uuid.uuid4().hex[:8]}"
+    task_id = f"task_{uuid.uuid4().hex[:12]}"
+    host = url.split("://", 1)[-1].split("/", 1)[0]
+    display = (details.name if details else "") or host
+    filename = _safe_filename(f"{display}.txt")
+    result = execute_ingestion_pipeline(
+        file_bytes=text_bytes,
+        filename=filename,
+        doc_id=doc_id,
+        task_id=task_id,
+        file_hash=file_hash,
+        extra_meta={"source_type": "website", "source_url": url},
+    )
+    if not isinstance(result, dict) or result.get("status") != "completed":
+        message = (
+            (result or {}).get("message")
+            or "The website was scraped but could not be indexed."
+        )
+        return {
+            "draft": str(message),
+            "steps": [_step("scraper_agent", f"Indexing failed: {message}")],
+        }
+    chunks = vector_store.get_all_chunks_for_doc(doc_id)
+    total_chunks = result.get("total_chunks", len(chunks))
+    return {
+        "draft": (
+            f"Done — scraped {url} and saved it as '{filename}' "
+            f"({total_chunks} chunks). Ask me anything about it."
+        ),
+        "chunks": chunks,
+        "steps": [
+            _step(
+                "scraper_agent",
+                f"Scraped {url} — '{filename}' indexed as {doc_id}.",
+            )
+        ],
+    }
+
+
 def factcheck_node(state: AgentState) -> Dict[str, Any]:
     draft = state.get("draft", "")
     if draft.strip() == ABSENCE_REFUSAL:
@@ -572,6 +834,7 @@ def build_graph():
     graph.add_node("summary_agent", summary_node)
     graph.add_node("research_agent", research_node)
     graph.add_node("compare_agent", compare_node)
+    graph.add_node("scraper_agent", scrape_node)
     graph.add_node("general_chat_agent", general_chat_node)
     graph.add_node("fact_checker", factcheck_node)
     graph.add_node("synthesizer", synthesizer_node)
@@ -584,6 +847,7 @@ def build_graph():
             "summary": "summary_agent",
             "research": "research_agent",
             "compare": "compare_agent",
+            "scrape": "scraper_agent",
             "general_chat": "general_chat_agent",
         },
     )
@@ -594,9 +858,11 @@ def build_graph():
         "compare_agent",
     ):
         graph.add_edge(agent, "fact_checker")
-    # General chat skips the fact-checker (no document claims to
-    # verify) and goes straight to the synthesizer.
+    # General chat and scraping skip the fact-checker (no document
+    # claims to verify — a status report is not a claim) and go
+    # straight to the synthesizer.
     graph.add_edge("general_chat_agent", "synthesizer")
+    graph.add_edge("scraper_agent", "synthesizer")
     graph.add_edge("fact_checker", "synthesizer")
     graph.add_edge("synthesizer", END)
     return graph.compile()
@@ -624,13 +890,15 @@ def run_agent(
         return {
             "answer": (
                 "Hello! I am DocuMind's main agent. Ask me anything — a "
-                "question about your documents, a summary, or a web "
-                "research topic — and I will route it to the "
-                "right specialist and verify the answer before replying."
+                "question about your documents, a summary, a web "
+                "research topic, or a website to scrape — and I will "
+                "route it to the right specialist and verify the "
+                "answer before replying."
             ),
             "intent": "greeting",
             "steps": [_step("router", "Greeting — answered directly.")],
             "sources": [],
+            "cached": False,
             "verification": {
                 "checked": 0,
                 "supported": 0,
@@ -639,6 +907,11 @@ def run_agent(
                 "notes": [],
             },
         }
+    # Repeat question on the same documents? Answer from the cache
+    # with zero LLM calls (see app/answer_cache.py).
+    cached = get_cached_answer(question, doc_ids)
+    if cached is not None:
+        return cached
     initial: AgentState = {
         "question": question,
         "doc_ids": list(doc_ids or []),
@@ -649,11 +922,12 @@ def run_agent(
         "sources": [],
     }
     final = _graph.invoke(initial)
-    return {
+    result = {
         "answer": final.get("answer") or final.get("draft") or "",
         "intent": final.get("intent", "qa"),
         "steps": final.get("steps") or [],
         "sources": final.get("sources") or [],
+        "cached": False,
         "verification": final.get("verification")
         or {
             "checked": 0,
@@ -663,6 +937,8 @@ def run_agent(
             "notes": [],
         },
     }
+    store_answer(question, doc_ids, result)
+    return result
 
 
 # Human-readable "next node started" labels, emitted when the router
@@ -674,6 +950,7 @@ _START_LABELS = {
     "summary": "Summarizing your document…",
     "research": "Searching the live web for fresh facts…",
     "compare": "Comparing your documents…",
+    "scrape": "Scraping the website…",
     "general_chat": "Drafting your answer…",
 }
 
@@ -700,13 +977,15 @@ async def run_agent_stream(
         greeting = {
             "answer": (
                 "Hello! I am DocuMind's main agent. Ask me anything — a "
-                "question about your documents, a summary, or a web "
-                "research topic — and I will route it to the "
-                "right specialist and verify the answer before replying."
+                "question about your documents, a summary, a web "
+                "research topic, or a website to scrape — and I will "
+                "route it to the right specialist and verify the "
+                "answer before replying."
             ),
             "intent": "greeting",
             "steps": [_step("router", "Greeting — answered directly.")],
             "sources": [],
+            "cached": False,
             "verification": {
                 "checked": 0,
                 "supported": 0,
@@ -717,6 +996,20 @@ async def run_agent_stream(
         }
         yield {"type": "step", "node": "router", "step": "Greeting — answered directly."}
         yield {"type": "result", "result": greeting}
+        return
+    # Repeat question on the same documents? Replay the cached
+    # steps, then the cached result — zero LLM calls.
+    cached = get_cached_answer(question, doc_ids)
+    if cached is not None:
+        for step in cached.get("steps") or []:
+            message = step.get("message", "") if isinstance(step, dict) else str(step)
+            if message:
+                yield {
+                    "type": "step",
+                    "node": step.get("node", "cache") if isinstance(step, dict) else "cache",
+                    "step": message,
+                }
+        yield {"type": "result", "result": cached}
         return
     initial: AgentState = {
         "question": question,
@@ -758,22 +1051,25 @@ async def run_agent_stream(
                 "compare_agent",
             ):
                 yield {"type": "step", "node": "fact_checker", "step": "Fact-checking the answer…"}
-            elif node_name in ("general_chat_agent", "fact_checker"):
+            elif node_name in ("general_chat_agent", "fact_checker", "scraper_agent"):
                 yield {"type": "step", "node": "synthesizer", "step": "Writing the final answer…"}
+    result = {
+        "answer": final_state.get("answer") or final_state.get("draft") or "",
+        "intent": final_state.get("intent", "qa"),
+        "steps": final_state.get("steps") or [],
+        "sources": final_state.get("sources") or [],
+        "cached": False,
+        "verification": final_state.get("verification")
+        or {
+            "checked": 0,
+            "supported": 0,
+            "removed": 0,
+            "status": "unchecked",
+            "notes": [],
+        },
+    }
+    store_answer(question, doc_ids, result)
     yield {
         "type": "result",
-        "result": {
-            "answer": final_state.get("answer") or final_state.get("draft") or "",
-            "intent": final_state.get("intent", "qa"),
-            "steps": final_state.get("steps") or [],
-            "sources": final_state.get("sources") or [],
-            "verification": final_state.get("verification")
-            or {
-                "checked": 0,
-                "supported": 0,
-                "removed": 0,
-                "status": "unchecked",
-                "notes": [],
-            },
-        },
+        "result": result,
     }

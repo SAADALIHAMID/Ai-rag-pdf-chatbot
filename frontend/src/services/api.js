@@ -427,7 +427,8 @@ export async function startResearchJob(query, context = null) {
  * -> token (as the answer arrives) -> done. The server saves
  * the user message and the final assistant reply. Callbacks:
  * onIntent(intent), onStep(stepText, node), onToken(text),
- * onDone({answer, intent}), onError(err).
+ * onDone({answer, intent, cached}), onError(err). `cached` is true
+ * when the answer came from the answer cache (zero LLM calls).
  * Mirrors streamResearch's parsing (same SSE shape, same error rules).
  */
 export async function streamSessionMessage(sessionId, message, docId, callbacks = {}) {
@@ -477,7 +478,7 @@ export async function streamSessionMessage(sessionId, message, docId, callbacks 
               onToken(data.text || "");
             } else if (currentEvent === "done") {
               doneFired = true;
-              if (onDone) onDone({ answer: data.answer || fullAnswer, intent: data.intent || "" });
+              if (onDone) onDone({ answer: data.answer || fullAnswer, intent: data.intent || "", cached: !!data.cached });
             } else if (currentEvent === "error") {
               throw new Error(data.error || "Chat failed");
             }

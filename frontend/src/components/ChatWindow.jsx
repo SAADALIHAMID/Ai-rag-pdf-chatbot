@@ -315,6 +315,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
                     agentSteps: result.steps || [],
                     verification: result.verification || null,
                     intent: result.intent || null,
+                    cached: !!result.cached,
                     isStreaming: false,
                     status: 'done',
                   }
@@ -356,7 +357,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
             accumulatedAnswer += token;
             scheduleFlush();
           },
-          onDone: ({ answer, intent: doneIntent }) => {
+          onDone: ({ answer, intent: doneIntent, cached: doneCached }) => {
             cancelAnimationFrame(rafId);
             rafId = 0;
             setMessages((prev) =>
@@ -366,6 +367,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
                       ...msg,
                       content: answer || accumulatedAnswer,
                       intent: doneIntent || intent,
+                      cached: !!doneCached,
                       isStreaming: false,
                       status: 'done',
                     }
@@ -648,7 +650,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
               value={inputQuery}
               onChange={(e) => setInputQuery(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={isListening ? "Listening... speak now" : agentMode ? "Ask anything — documents, summaries, web research…" : `Ask any question about ${activeDocName}...`}
+              placeholder={isListening ? "Listening... speak now" : agentMode ? "Ask anything — documents, summaries, web research, website scraping…" : `Ask any question about ${activeDocName}...`}
               aria-label={agentMode ? 'Ask the main agent anything' : `Ask any question about ${activeDocName}`}
               className="w-full bg-transparent text-slate-800 placeholder-slate-400 text-xs sm:text-sm pl-4 pr-24 py-3.5 focus:outline-none resize-none max-h-32"
             />

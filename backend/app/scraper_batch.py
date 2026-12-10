@@ -53,6 +53,7 @@ from app.scraper_client import (
     ScraperBusyError,
     ScraperNotConfiguredError,
     ScraperServiceError,
+    find_website_doc,
     get_batch_results_on_service,
     get_batch_status_on_service,
     map_batch_result,
@@ -85,8 +86,8 @@ BATCH_STATUS_MAX_FAILURES = 5
 _active_batches: set = set()
 
 # Batches waiting for the scraper service to free up, in submit
-# order. Each entry is {batch_id, urls, pre_failed, workers}.
-# At most BATCH_MAX_QUEUED wait; beyond that a new batch is
+# order. Each entry is {batch_id, urls, pre_failed, pre_cached,
+# workers}. At most BATCH_MAX_QUEUED wait; beyond that a new batch is
 # refused (409) instead of queueing forever on the free tier.
 BATCH_MAX_QUEUED = 5
 _batch_queue: List[Dict[str, Any]] = []
@@ -162,6 +163,28 @@ def _empty_status(batch_id: str, total: int, workers: int) -> Dict[str, Any]:
         # 1-based place in the waiting line; None once the batch
         # starts running (or when it never queued at all).
         "queuePosition": None,
+    }
+
+
+def _cached_row(doc: Dict[str, Any], url: str) -> Dict[str, Any]:
+    """A batch row for a URL that was already scraped (PR #26 URL
+    dedupe): instant, no Puppeteer run, same doc_id as the first
+    scrape. ``cached`` survives to the poll response via
+    ScraperSiteResult.cached, so the UI can show it."""
+    filename = doc.get("filename", "website.txt")
+    name = filename[:-4] if filename.endswith(".txt") else filename
+    return {
+        "url": url,
+        "success": True,
+        "status": "done",
+        "error": None,
+        "details": {"url": url, "name": name, "description": ""},
+        "doc_id": doc["doc_id"],
+        "indexed": True,
+        "cached": True,
+        "timingsMs": 0,
+        "startTime": None,
+        "endTime": None,
     }
 
 
@@ -308,7 +331,11 @@ def _drain_batch_queue() -> None:
             _set_queue_position(waiting["batch_id"], i + 1)
         start_background(
             run_scraper_batch(
-                batch_id, entry["urls"], entry["pre_failed"], entry["workers"]
+                batch_id,
+                entry["urls"],
+                entry["pre_failed"],
+                entry["workers"],
+                entry.get("pre_cached") or [],
             )
         )
         return
@@ -326,6 +353,18 @@ def start_scraper_batch(urls: List[str], worker_count: Optional[int]) -> Dict[st
     so the check-and-add is atomic on the event loop.)
     """
     valid_urls, pre_failed, workers = prepare_batch(urls, worker_count)
+    # URL dedupe (PR #26): a URL already scraped becomes an instant
+    # cached row — it never reaches the scraper service. Only fresh
+    # URLs are sent to the tool.
+    cached_rows: List[Dict[str, Any]] = []
+    fresh_urls: List[str] = []
+    for url in valid_urls:
+        doc = find_website_doc(url)
+        if doc is not None:
+            cached_rows.append(_cached_row(doc, url))
+        else:
+            fresh_urls.append(url)
+    base_results = list(pre_failed) + cached_rows
     # Refuse before creating the run when the waiting line is
     # already full — a refused submission leaves nothing behind.
     if _active_batches and len(_batch_queue) >= BATCH_MAX_QUEUED:
@@ -347,18 +386,20 @@ def start_scraper_batch(urls: List[str], worker_count: Optional[int]) -> Dict[st
     )
     batch_id = run["id"]
     initial = _empty_status(batch_id, len(valid_urls) + len(pre_failed), workers)
-    initial["results"] = pre_failed
-    summary = _summarize_results(pre_failed)
-    initial["completed"] = len(pre_failed)
-    initial["failed"] = len(pre_failed)
+    initial["results"] = base_results
+    summary = _summarize_results(base_results)
+    initial["completed"] = len(base_results)
+    initial["succeeded"] = summary["succeeded"]
+    initial["failed"] = summary["failed"]
     initial["domainStats"] = summary["domainStats"]
     if _active_batches:
         position = len(_batch_queue) + 1
         _batch_queue.append(
             {
                 "batch_id": batch_id,
-                "urls": valid_urls,
+                "urls": fresh_urls,
                 "pre_failed": pre_failed,
+                "pre_cached": cached_rows,
                 "workers": workers,
             }
         )
@@ -383,7 +424,7 @@ def start_scraper_batch(urls: List[str], worker_count: Optional[int]) -> Dict[st
     _active_batches.add(batch_id)
     store.update_run(batch_id, result=initial)
     start_background(
-        run_scraper_batch(batch_id, valid_urls, pre_failed, workers)
+        run_scraper_batch(batch_id, fresh_urls, pre_failed, workers, cached_rows)
     )
     return {
         "batch_id": batch_id,
@@ -391,7 +432,8 @@ def start_scraper_batch(urls: List[str], worker_count: Optional[int]) -> Dict[st
         "total": initial["total"],
         "workers": workers,
         "position": None,
-        "message": f"Batch started — scraping {len(valid_urls)} websites.",
+        "message": f"Batch started — scraping {len(fresh_urls)} websites."
+        + (f" ({len(cached_rows)} already scraped — loaded instantly.)" if cached_rows else ""),
     }
 
 
@@ -559,13 +601,23 @@ async def run_scraper_batch(
     urls: List[str],
     pre_failed: List[Dict[str, Any]],
     workers: int,
+    pre_cached: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Drive one batch in the background. Never raises: every
-    failure is recorded on the run as status=error."""
+    failure is recorded on the run as status=error.
+
+    ``urls`` are the FRESH urls only — already-scraped ones arrive
+    as ``pre_cached`` rows and never touch the service. When every
+    URL was already scraped, the batch finishes instantly without
+    starting a service run at all."""
     started = time.monotonic()
-    status = _empty_status(batch_id, len(urls) + len(pre_failed), workers)
-    status["results"] = list(pre_failed)
+    pre_cached = list(pre_cached or [])
+    base_results = list(pre_failed) + pre_cached
+    status = _empty_status(batch_id, len(urls) + len(base_results), workers)
+    status["results"] = list(base_results)
     status["failed"] = len(pre_failed)
+    status["succeeded"] = len(pre_cached)
+    status["completed"] = len(base_results)
     status["status"] = "running"
     status["stage"] = "Starting the scraper service…"
     status["progress"] = 5
@@ -574,6 +626,39 @@ async def run_scraper_batch(
     # TimeoutError handler can index what already scraped.
     latest_rows: List[Dict[str, Any]] = []
     try:
+        if not urls:
+            # Every URL was already scraped — done instantly, no
+            # service call (inside the try so the finally still
+            # frees the queue for the next waiting batch).
+            summary = _summarize_results(base_results)
+            status["status"] = "done"
+            status["stage"] = "Done"
+            status["progress"] = 100
+            status["completed"] = status["total"]
+            status["succeeded"] = summary["succeeded"]
+            status["failed"] = summary["failed"]
+            status["emailsFound"] = summary["emailsFound"]
+            status["phonesFound"] = summary["phonesFound"]
+            status["domainStats"] = summary["domainStats"]
+            status["elapsedSeconds"] = int(time.monotonic() - started)
+            status["endedAt"] = _now_iso()
+            try:
+                store.update_run(
+                    batch_id,
+                    status="done",
+                    stage="Done",
+                    progress=100,
+                    result=status,
+                    result_summary=(
+                        f"{status['succeeded']}/{status['total']} sites scraped — "
+                        f"{len(pre_cached)} loaded instantly from earlier scrapes"
+                    ),
+                )
+            except Exception:
+                logger.debug(
+                    "Batch finalize save failed for %s", batch_id, exc_info=True
+                )
+            return
         # 1. Start the tool's batch run.
         try:
             start_info = await start_batch_on_service(urls, workers)
@@ -584,7 +669,7 @@ async def run_scraper_batch(
         except ScraperServiceError as exc:
             raise RuntimeError(str(exc)) from exc
         total = start_info.get("total") or len(urls)
-        status["total"] = total + len(pre_failed)
+        status["total"] = total + len(base_results)
         status["workers"] = start_info.get("workers") or workers
         status["stage"] = f"Scraping 0/{len(urls)} sites…"
 
@@ -617,7 +702,7 @@ async def run_scraper_batch(
             status["estimatedSecondsRemaining"] = int(
                 svc.get("estimatedTimeRemaining") or 0
             )
-            status["completed"] = completed + len(pre_failed)
+            status["completed"] = completed + len(base_results)
             status["successRate"] = int(svc.get("successRate") or 0)
             status["stage"] = f"Scraping {completed}/{total_svc} sites…"
             status["progress"] = min(
@@ -631,8 +716,8 @@ async def run_scraper_batch(
                 for r in live:
                     r.pop("_doc_text", None)
                 summary = _summarize_results(live)
-                status["results"] = list(pre_failed) + live
-                status["succeeded"] = summary["succeeded"]
+                status["results"] = base_results + live
+                status["succeeded"] = summary["succeeded"] + len(pre_cached)
                 status["failed"] = len(pre_failed) + summary["failed"]
                 status["emailsFound"] = summary["emailsFound"]
                 status["phonesFound"] = summary["phonesFound"]
@@ -651,11 +736,13 @@ async def run_scraper_batch(
         public = [
             {k: v for k, v in r.items() if k != "_doc_text"} for r in rows
         ]
-        status["results"] = list(pre_failed) + public
+        status["results"] = base_results + public
         summary = _summarize_results(status["results"])
         status["completed"] = status["total"]
         status["succeeded"] = summary["succeeded"]
-        status["failed"] = len(pre_failed) + summary["failed"]
+        # summary already counts the pre-failed rows in results —
+        # do NOT add len(pre_failed) again (that double-counted).
+        status["failed"] = summary["failed"]
         status["emailsFound"] = summary["emailsFound"]
         status["phonesFound"] = summary["phonesFound"]
         status["domainStats"] = summary["domainStats"]
@@ -695,7 +782,7 @@ async def run_scraper_batch(
                 {k: v for k, v in r.items() if k != "_doc_text"}
                 for r in latest_rows
             ]
-            status["results"] = list(pre_failed) + public
+            status["results"] = base_results + public
             summary = _summarize_results(status["results"])
             status["completed"] = len(status["results"])
             status["succeeded"] = summary["succeeded"]

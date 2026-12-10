@@ -23,7 +23,7 @@ from app.jobs import (
     start_background,
     stream_research_events,
 )
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse, WebsiteScrapeRequest, WebsiteScrapeResponse, ScraperBatchRequest, ScraperBatchStartResponse, ScraperBatchStatus
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse, WebsiteScrapeRequest, WebsiteScrapeResponse, WebsiteDetails, ScraperBatchRequest, ScraperBatchStartResponse, ScraperBatchStatus
 from app.scraper_batch import (
     BATCH_MAX_URLS,
     batch_to_csv,
@@ -36,10 +36,12 @@ from app.scraper_client import (
     ScraperNotConfiguredError,
     ScraperServiceError,
     WebsiteScrapeError,
+    find_website_doc,
     get_system_info_on_service,
     scrape_website,
     validate_url,
 )
+from app.answer_cache import get_cached_answer, store_answer
 from app.agents.general_chat import stream_general_chat
 from app.agents.router import _classify, run_agent, run_agent_stream
 from app.summarizer import (
@@ -432,6 +434,33 @@ async def scrape_website_document(
         url = validate_url(request.url)
     except WebsiteScrapeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    # URL dedupe (PR #26): already scraped once? Return the existing
+    # document instantly — no Puppeteer run, no re-embedding. The
+    # content-hash check below only fires when the text is
+    # byte-identical; the URL is stable across runs, so this is
+    # the check that actually stops re-scraping.
+    existing = find_website_doc(url)
+    if existing is not None:
+        doc_id = existing["doc_id"]
+        filename = existing.get("filename", "website.txt")
+        logger.info(f"Website URL cache hit for {url} (doc {doc_id}).")
+        hybrid_retriever.update_bm25_index(doc_id)
+        return WebsiteScrapeResponse(
+            task_id=f"cached_url_{doc_id}",
+            doc_id=doc_id,
+            filename=filename,
+            cached=True,
+            status="completed",
+            total_pages=existing.get("total_pages", 1),
+            total_chunks=existing.get("chunk_count", 0),
+            message="Website already scraped. Loaded instantly (0s delay).",
+            url=url,
+            details=WebsiteDetails(
+                url=url,
+                name=filename[:-4] if filename.endswith(".txt") else filename,
+            ),
+        )
 
     try:
         details, doc_text = await scrape_website(url)
@@ -993,6 +1022,7 @@ async def agent_chat(request: AgentChatRequest):
         sources=result["sources"],
         verification=result["verification"],
         total_time=round(time.time() - start_time, 3),
+        cached=bool(result.get("cached", False)),
     )
 
 
@@ -1060,6 +1090,7 @@ async def send_chat_session_message(session_id: str, request: ChatMessageRequest
 
     async def sse_message_generator():
         full_answer = ""
+        cached = False
         try:
             has_docs = bool(request.doc_id) or bool(
                 await asyncio.to_thread(vector_store.get_all_documents)
@@ -1076,9 +1107,51 @@ async def send_chat_session_message(session_id: str, request: ChatMessageRequest
             intent = classification.get("intent", "general_chat")
             yield {"event": "intent", "data": json.dumps({"intent": intent})}
             if intent == "general_chat":
-                async for token in stream_general_chat(message, history):
-                    full_answer += token
-                    yield {"event": "token", "data": json.dumps({"text": token})}
+                # Answer cache (PR #26): a repeat general question
+                # costs zero LLM calls. Agent intents are cached
+                # inside run_agent_stream instead.
+                cached_hit = await asyncio.to_thread(
+                    get_cached_answer,
+                    message,
+                    [request.doc_id] if request.doc_id else None,
+                )
+                if cached_hit is not None:
+                    cached = True
+                    full_answer = cached_hit.get("answer", "")
+                    yield {
+                        "event": "step",
+                        "data": json.dumps(
+                            {
+                                "step": "Served from the answer cache — no LLM call.",
+                                "node": "cache",
+                            }
+                        ),
+                    }
+                    for i in range(0, len(full_answer), 200):
+                        yield {
+                            "event": "token",
+                            "data": json.dumps({"text": full_answer[i : i + 200]}),
+                        }
+                else:
+                    async for token in stream_general_chat(message, history):
+                        full_answer += token
+                        yield {"event": "token", "data": json.dumps({"text": token})}
+                    # Store it, so the next identical question is a
+                    # cache hit (sources are empty for general chat —
+                    # no document claims to fingerprint).
+                    if full_answer.strip():
+                        await asyncio.to_thread(
+                            store_answer,
+                            message,
+                            [request.doc_id] if request.doc_id else None,
+                            {
+                                "answer": full_answer,
+                                "intent": "general_chat",
+                                "steps": [],
+                                "sources": [],
+                                "verification": {},
+                            },
+                        )
             else:
                 # Agent intents stream live step events (router ->
                 # specialist -> fact-check -> synthesizer) instead of
@@ -1136,6 +1209,7 @@ async def send_chat_session_message(session_id: str, request: ChatMessageRequest
                 finally:
                     await stream.aclose()
                 full_answer = (agent_result or {}).get("answer", "")
+                cached = bool((agent_result or {}).get("cached", False))
                 # Stream the finished answer in chunks so the UI
                 # always receives tokens.
                 for i in range(0, len(full_answer), 200):
@@ -1145,7 +1219,9 @@ async def send_chat_session_message(session_id: str, request: ChatMessageRequest
                     }
             yield {
                 "event": "done",
-                "data": json.dumps({"answer": full_answer, "intent": intent}),
+                "data": json.dumps(
+                    {"answer": full_answer, "intent": intent, "cached": cached}
+                ),
             }
         except RuntimeError as e:
             # GROQ_API_KEY missing (llm_client raises RuntimeError).

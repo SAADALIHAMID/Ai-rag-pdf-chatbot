@@ -39,7 +39,7 @@ back from the primary values.
 import ipaddress
 import re
 import socket
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -163,6 +163,39 @@ def validate_url(raw_url: str) -> str:
     if parsed.port:
         netloc += f":{parsed.port}"
     return parsed._replace(netloc=netloc).geturl()
+
+
+def find_website_doc(url: str) -> Optional[Dict[str, Any]]:
+    """Already-indexed website document for ``url`` — or None.
+
+    URL-based dedupe (PR #26): the URL is normalized with
+    ``validate_url`` first, then matched against the ``source_url``
+    recorded when a site was indexed. A site scraped once returns
+    the same doc instantly — no Puppeteer run, no re-embedding.
+    Content-hash dedupe alone misses when a site's text differs
+    slightly run to run (the known duplicate-docs issue); the URL
+    is stable across runs, so this is the check that actually
+    stops re-scraping. Returns the get_all_documents() dict
+    (doc_id, filename, source_url, ...). Never raises: an
+    unresolvable URL or a store error is a miss, not a failure.
+    """
+    try:
+        normalized = validate_url(url)
+    except WebsiteScrapeError:
+        return None
+    # Local import: vectorstore must never import scraper_client.
+    from app.vectorstore import vector_store
+
+    try:
+        docs = vector_store.get_all_documents()
+    except Exception:
+        return None
+    for doc in docs or []:
+        if doc.get("source_type") == "website" and (
+            doc.get("source_url") or ""
+        ) == normalized:
+            return doc
+    return None
 
 
 def _clean_str_list(values, limit: int = 10) -> List[str]:
