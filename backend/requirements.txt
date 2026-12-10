@@ -28,3 +28,7 @@ langchain-core>=1.0.0
 # locally. Pool is tiny on purpose (see app/store.py).
 sqlalchemy>=2.0.0
 psycopg[binary]>=3.1.0
+# Batch scraper export (Scraper Agents section): the tool's own
+# /export route only serves JSON/CSV, so DocuMind generates the
+# Excel (.xlsx) export itself.
+openpyxl>=3.1.0

@@ -3,6 +3,7 @@ import Header from './components/Header';
 import FileUploader from './components/FileUploader';
 import ResearchPanel from './components/ResearchPanel';
 import CVAnalyzerPanel from './components/CVAnalyzerPanel';
+import ScraperPanel from './components/ScraperPanel';
 import ChatSessionsPanel from './components/ChatSessionsPanel';
 import HistoryPanel from './components/HistoryPanel';
 import ChatWindow from './components/ChatWindow';
@@ -30,9 +31,9 @@ export default function App() {
   // Document whose summary panel is open (null = closed).
   const [summaryDoc, setSummaryDoc] = useState(null);
   // Sidebar tab: uploaded documents, the web research agent (Phase 3),
-  // the CV Analyzer (Phase 5a), saved chat sessions (general chat +
-  // sessions), or the saved history of every agent run (multi-agent
-  // parallel sessions).
+  // the CV Analyzer (Phase 5a), the batch website scraper (Scraper
+  // Agents), saved chat sessions (general chat + sessions), or the
+  // saved history of every agent run (multi-agent parallel sessions).
   const [sidebarTab, setSidebarTab] = useState('documents');
   // Saved chat sessions: the list, which one is open, and whether the
   // list is still loading. ChatWindow owns the open session's messages;
@@ -174,13 +175,14 @@ export default function App() {
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
-          {/* Sidebar tab switcher: Documents | Research | CV Analyzer | Chats | History
+          {/* Sidebar tab switcher: Documents | Research | CV Analyzer | Scraper | Chats | History
               — each tab has its own accent gradient when active. */}
           <div className="flex rounded-xl bg-white/85 backdrop-blur border border-slate-200/70 shadow-sm p-1 shrink-0" role="tablist" aria-label="Sidebar">
             {[
               { id: 'documents', label: 'Documents', active: 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-md shadow-indigo-200' },
               { id: 'research', label: 'Research', active: 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow-md shadow-sky-200' },
               { id: 'cv', label: 'CV Analyzer', active: 'bg-gradient-to-r from-fuchsia-500 to-pink-500 text-white shadow-md shadow-fuchsia-200' },
+              { id: 'scraper', label: 'Scraper', active: 'bg-gradient-to-r from-rose-500 to-red-500 text-white shadow-md shadow-rose-200' },
               { id: 'chats', label: 'Chats', active: 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-md shadow-emerald-200' },
               { id: 'history', label: 'History', active: 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md shadow-amber-200' },
             ].map((tab) => (
@@ -205,6 +207,8 @@ export default function App() {
             <ResearchPanel />
           ) : sidebarTab === 'cv' ? (
             <CVAnalyzerPanel />
+          ) : sidebarTab === 'scraper' ? (
+            <ScraperPanel onSelectDoc={setActiveDoc} />
           ) : sidebarTab === 'chats' ? (
             <ChatSessionsPanel
               sessions={chatSessions}
