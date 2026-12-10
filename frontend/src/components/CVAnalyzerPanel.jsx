@@ -14,7 +14,8 @@ import {
   Download,
   XCircle,
 } from 'lucide-react';
-import { analyzeCv, matchCvAgainstJob, downloadRebuiltCv } from '../services/api';
+import { downloadRebuiltCv } from '../services/api';
+import { useTasks } from '../tasks';
 
 /**
  * CVAnalyzerPanel — Phase 5a (analysis report) + 5b (job match)
@@ -107,16 +108,34 @@ function CategoryBar({ label, value }) {
 
 export default function CVAnalyzerPanel() {
   const [file, setFile] = useState(null);
-  const [stage, setStage] = useState('idle'); // idle | analyzing | done | error
-  const [report, setReport] = useState(null);
-  const [errorMessage, setErrorMessage] = useState(null);
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef(null);
-  // Phase 5b: job-description match.
+  // Local validation errors only (wrong file type, file too big, JD
+  // too short) — no analysis ran, so these never become tasks.
+  const [localError, setLocalError] = useState(null);
+  const [localMatchError, setLocalMatchError] = useState(null);
+  // Analysis + match state live in the app-level task center
+  // (tasks.jsx), NOT here: this panel unmounts on every tab switch,
+  // and the old local fetch + report died with it. The provider holds
+  // the in-flight analysis promise and the finished report, so
+  // switching tabs mid-analysis loses nothing — remount re-attaches
+  // to the same task, and a toast reports when it finishes.
+  const { cvTask, startCvAnalysis, startCvMatch, clearCvTask } = useTasks();
+  const stage =
+    !cvTask || cvTask.status === 'running'
+      ? cvTask
+        ? 'analyzing'
+        : 'idle'
+      : cvTask.status === 'done'
+        ? 'done'
+        : 'error';
+  const report = cvTask?.report || null;
+  const errorMessage = cvTask?.status === 'error' ? cvTask.error : null;
+  // Phase 5b: job-description match (also provider-held, same reason).
   const [jobDescription, setJobDescription] = useState('');
-  const [matchStage, setMatchStage] = useState('idle'); // idle | matching | done | error
-  const [matchReport, setMatchReport] = useState(null);
-  const [matchError, setMatchError] = useState(null);
+  const matchStage = cvTask?.match?.stage || 'idle'; // idle | matching | done | error
+  const matchReport = cvTask?.match?.report || null;
+  const matchError = cvTask?.match?.error || null;
   // Phase 5c: rebuilt CV download.
   const [rebuildStage, setRebuildStage] = useState('idle'); // idle | rebuilding | done | error
   const [rebuildError, setRebuildError] = useState(null);
@@ -124,56 +143,36 @@ export default function CVAnalyzerPanel() {
   const pickFile = (picked) => {
     if (!picked) return;
     if (!picked.name.toLowerCase().endsWith('.pdf')) {
-      setErrorMessage('Please choose a PDF file.');
-      setStage('error');
+      // Surface a validation error without a task: no analysis ran.
+      setLocalError('Please choose a PDF file.');
       return;
     }
     if (picked.size > 5 * 1024 * 1024) {
-      setErrorMessage('File too large. Maximum CV upload size is 5 MB.');
-      setStage('error');
+      setLocalError('File too large. Maximum CV upload size is 5 MB.');
       return;
     }
     setFile(picked);
-    setErrorMessage(null);
-    setStage('idle');
+    setLocalError(null);
   };
 
-  const handleAnalyze = async () => {
+  const handleAnalyze = () => {
     if (!file || stage === 'analyzing') return;
-    setStage('analyzing');
-    setErrorMessage(null);
-    try {
-      const result = await analyzeCv(file);
-      setReport(result);
-      setMatchReport(null);
-      setMatchStage('idle');
-      setJobDescription('');
-      setRebuildStage('idle');
-      setRebuildError(null);
-      setStage('done');
-    } catch (err) {
-      setErrorMessage(err.message || 'CV analysis failed. Please try again.');
-      setStage('error');
-    }
+    setLocalError(null);
+    setJobDescription('');
+    setRebuildStage('idle');
+    setRebuildError(null);
+    // Fire and forget: the provider holds the promise and the report.
+    void startCvAnalysis(file);
   };
 
-  const handleMatch = async () => {
+  const handleMatch = () => {
     if (!report?.doc_id || matchStage === 'matching') return;
     if (jobDescription.trim().length < 30) {
-      setMatchError('Please paste a job description — at least a few lines about the role.');
-      setMatchStage('error');
+      setLocalMatchError('Please paste a job description — at least a few lines about the role.');
       return;
     }
-    setMatchStage('matching');
-    setMatchError(null);
-    try {
-      const result = await matchCvAgainstJob(report.doc_id, jobDescription);
-      setMatchReport(result);
-      setMatchStage('done');
-    } catch (err) {
-      setMatchError(err.message || 'Job matching failed. Please try again.');
-      setMatchStage('error');
-    }
+    setLocalMatchError(null);
+    void startCvMatch(report.doc_id, jobDescription);
   };
 
   const handleDownloadRebuilt = async () => {
@@ -199,15 +198,12 @@ export default function CVAnalyzerPanel() {
 
   const handleReset = () => {
     setFile(null);
-    setReport(null);
-    setStage('idle');
-    setMatchReport(null);
-    setMatchStage('idle');
     setJobDescription('');
-    setMatchError(null);
+    setLocalMatchError(null);
     setRebuildStage('idle');
     setRebuildError(null);
-    setErrorMessage(null);
+    setLocalError(null);
+    clearCvTask();
     if (inputRef.current) inputRef.current.value = '';
   };
 
@@ -291,10 +287,10 @@ export default function CVAnalyzerPanel() {
           )}
         </div>
 
-        {stage === 'error' && errorMessage && (
+        {(localError || (stage === 'error' && errorMessage)) && (
           <div className="ui-alert-error mt-3">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{errorMessage}</span>
+            <span>{localError || errorMessage}</span>
           </div>
         )}
       </div>
@@ -330,6 +326,43 @@ export default function CVAnalyzerPanel() {
                   are still valid.
                 </span>
               </div>
+            )}
+          </div>
+
+          {/* Phase 5c: rebuilt CV download — FIRST, right under the
+              score. It used to sit at the very bottom (after match),
+              below the fold with no scroll, so Saad thought it did
+              not exist. Same download flow, now visible immediately. */}
+          <div className="ui-card-tint ui-tint-emerald">
+            <div className="flex items-center gap-2">
+              <FileText className="h-4 w-4 text-emerald-600" />
+              <h4 className="text-sm font-semibold text-slate-800">Your new professional CV (PDF)</h4>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-slate-500">
+              Download a clean, ATS-friendly rebuild of this CV in the same professional pattern —
+              same facts, reordered and tightened, with dates corrected. Nothing is invented.
+            </p>
+            <button
+              onClick={handleDownloadRebuilt}
+              disabled={rebuildStage === 'rebuilding'}
+              className="btn btn-emerald mt-3 w-full"
+            >
+              {rebuildStage === 'rebuilding' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {rebuildStage === 'rebuilding'
+                ? 'Rebuilding…'
+                : rebuildStage === 'done'
+                  ? 'Download again'
+                  : 'Download rebuilt CV (PDF)'}
+            </button>
+            {rebuildStage === 'error' && rebuildError && (
+              <p className="mt-2 flex items-center gap-1.5 text-xs text-rose-600">
+                <AlertCircle className="h-3.5 w-3.5" />
+                {rebuildError}
+              </p>
             )}
           </div>
 
@@ -513,10 +546,10 @@ export default function CVAnalyzerPanel() {
               )}
               {matchStage === 'matching' ? 'Matching…' : 'Match against this job'}
             </button>
-            {matchStage === 'error' && matchError && (
+            {((matchStage === 'error' && matchError) || localMatchError) && (
               <p className="mt-2 flex items-center gap-1.5 text-xs text-rose-600">
                 <AlertCircle className="h-3.5 w-3.5" />
-                {matchError}
+                {localMatchError || matchError}
               </p>
             )}
             {matchStage === 'done' && matchReport && (
@@ -599,39 +632,6 @@ export default function CVAnalyzerPanel() {
             )}
           </div>
 
-          {/* Phase 5c: rebuilt CV download */}
-          <div className="ui-card">
-            <div className="flex items-center gap-2">
-              <FileText className="h-4 w-4 text-slate-600" />
-              <h4 className="text-sm font-semibold text-slate-800">Rebuilt CV (PDF)</h4>
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-slate-500">
-              Download a clean, ATS-friendly rebuild of this CV in the same professional pattern —
-              same facts, reordered and tightened, with dates corrected. Nothing is invented.
-            </p>
-            <button
-              onClick={handleDownloadRebuilt}
-              disabled={rebuildStage === 'rebuilding'}
-              className="btn btn-emerald mt-3"
-            >
-              {rebuildStage === 'rebuilding' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
-              {rebuildStage === 'rebuilding'
-                ? 'Rebuilding…'
-                : rebuildStage === 'done'
-                  ? 'Download again'
-                  : 'Download rebuilt CV (PDF)'}
-            </button>
-            {rebuildStage === 'error' && rebuildError && (
-              <p className="mt-2 flex items-center gap-1.5 text-xs text-rose-600">
-                <AlertCircle className="h-3.5 w-3.5" />
-                {rebuildError}
-              </p>
-            )}
-          </div>
         </div>
       )}
     </div>

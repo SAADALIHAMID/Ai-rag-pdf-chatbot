@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Globe,
   Play,
@@ -22,11 +22,10 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import {
-  startScraperBatch,
-  fetchScraperBatch,
   downloadScraperBatch,
   fetchScraperSystemInfo,
 } from '../services/api';
+import { useTasks } from '../tasks';
 
 // Scraper Agents (batch website scraping, PR #20): replicates
 // Saad's own scraper tool's UI inside DocuMind — the same four
@@ -77,64 +76,33 @@ export default function ScraperPanel({ onSelectDoc }) {
   const [maxWorkers, setMaxWorkers] = useState(16);
   const [cpuInfo, setCpuInfo] = useState('');
   const [subTab, setSubTab] = useState('scrape');
-  // Every batch started in this session, newest first — a batch
-  // keeps running while the user starts another one (the backend
-  // queues it), so the panel tracks a LIST, not a single batch.
-  const [batches, setBatches] = useState([]);
+  // Batches live in the app-level task center (tasks.jsx), NOT here:
+  // this panel unmounts on every tab switch, and the old local
+  // polling interval + batch list died with it — the backend batch
+  // kept running but the frontend forgot it. The provider polls and
+  // holds the list, so switching tabs can never lose a batch.
+  const { scraperBatches: batches, startScraper } = useTasks();
   const [selectedId, setSelectedId] = useState(null);
   const [error, setError] = useState(null);
   const [isStarting, setIsStarting] = useState(false);
   const [exporting, setExporting] = useState(null);
   const [expanded, setExpanded] = useState({});
-  const subTabRef = useRef(subTab);
-  subTabRef.current = subTab;
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
-  const batchesRef = useRef(batches);
-  batchesRef.current = batches;
 
   // The batch the Results / Raw JSON / Statistics tabs show.
   const batch =
     batches.find((b) => b.batch_id === selectedId) || batches[0] || null;
-  const activeBatches = batches.filter(
-    (b) => b.status === 'running' || b.status === 'queued'
-  );
 
-  // Poll every live batch every 2s while any runs — the tool's own
-  // UI polls /status on the same interval.
-  const liveKey = activeBatches
-    .map((b) => `${b.batch_id}:${b.status}`)
-    .join(',');
+  // Jump to results when the batch being watched finishes — only
+  // while this panel is mounted; the completion toast covers the
+  // case where the user is on another tab.
+  const batchStatus = batch?.status;
+  const batchId = batch?.batch_id;
   useEffect(() => {
-    if (activeBatches.length === 0) return undefined;
-    const id = setInterval(async () => {
-      const live = batchesRef.current.filter(
-        (b) => b.status === 'running' || b.status === 'queued'
-      );
-      for (const b of live) {
-        try {
-          const next = await fetchScraperBatch(b.batch_id);
-          setBatches((prev) =>
-            prev.map((p) => (p.batch_id === next.batch_id ? next : p))
-          );
-          // Jump to results when the batch being watched finishes.
-          if (
-            next.status === 'done' &&
-            next.batch_id === selectedIdRef.current &&
-            subTabRef.current === 'scrape'
-          ) {
-            setSubTab('results');
-          }
-        } catch (e) {
-          // A single failed poll is transient — keep polling.
-          console.warn('Batch poll failed:', e);
-        }
-      }
-    }, 2000);
-    return () => clearInterval(id);
-    // liveKey re-subscribes when the set of live batches changes.
+    if (batchStatus === 'done' && batchId === selectedId && subTab === 'scrape') {
+      setSubTab('results');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveKey]);
+  }, [batchStatus, batchId]);
 
   // The tool sizes the worker input from /system-info (CPUs) —
   // same here, via the backend proxy.
@@ -173,30 +141,10 @@ export default function ScraperPanel({ onSelectDoc }) {
     setError(null);
     setIsStarting(true);
     try {
-      const started = await startScraperBatch(urls, workers);
-      const fresh = {
-        batch_id: started.batch_id,
-        status: started.status,
-        total: started.total,
-        completed: 0,
-        succeeded: 0,
-        failed: 0,
-        workers: started.workers,
-        successRate: 0,
-        elapsedSeconds: 0,
-        avgSecondsPerUrl: 0,
-        estimatedSecondsRemaining: 0,
-        emailsFound: 0,
-        phonesFound: 0,
-        domainStats: [],
-        results: [],
-        error: null,
-        queuePosition: started.position ?? null,
-      };
-      // Newest first. The panel never locks: a batch keeps running
-      // while the next one is queued behind it.
-      setBatches((prev) => [fresh, ...prev]);
-      setSelectedId(started.batch_id);
+      // Registered in the app-level task center: the batch keeps
+      // polling there even if the user switches tabs mid-scrape.
+      const { batchId } = await startScraper(urls, workers);
+      setSelectedId(batchId);
       setUrlsText('');
     } catch (err) {
       setError(err.message || 'Failed to start the batch scrape.');
@@ -271,7 +219,9 @@ export default function ScraperPanel({ onSelectDoc }) {
     : [];
 
   return (
-    <div className="h-full flex flex-col gap-3.5 overflow-y-auto pr-0.5">
+    // No own scroller: App.jsx wraps every sidebar panel in the one
+    // scroll container, so this panel scrolls with the rest.
+    <div className="flex flex-col gap-3.5">
       {/* Header card — Scraper Agents */}
       <div className="ui-card-tint ui-tint-rose shrink-0">
         <div className="ui-panel-head mb-2">
