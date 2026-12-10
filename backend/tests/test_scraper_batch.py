@@ -384,6 +384,148 @@ def test_run_batch_happy_path(monkeypatch):
     assert state["domainStats"][0]["domain"] in ("testville.example", "example.com")
 
 
+def test_run_batch_timeout_indexes_successful_sites(monkeypatch):
+    # PR #20 live gap: the 600 s deadline used to skip indexing
+    # entirely, so even finished sites ended doc_id=None. A
+    # timeout must now index whatever already scraped; failed
+    # rows stay failed.
+    import time as time_mod
+
+    monkeypatch.setattr(batch_module, "BATCH_POLL_SECONDS", 0)
+    monkeypatch.setattr(batch_module, "validate_url", _fake_validate)
+
+    clock = {"t": 1000.0}
+
+    def fake_monotonic():
+        return clock["t"]
+
+    monkeypatch.setattr(time_mod, "monotonic", fake_monotonic)
+
+    async def fake_start(urls, workers):
+        return {"status": "Scraping started", "total": 2, "workers": 4}
+
+    async def fake_status():
+        # Jump the clock past the 600 s deadline on the first
+        # poll; the next loop check raises TimeoutError.
+        clock["t"] = 2000.0
+        return {
+            "isScrapingInProgress": True,
+            "totalUrls": 2,
+            "completedUrls": 1,
+            "avgTimePerUrl": 5,
+            "estimatedTimeRemaining": 5,
+            "successRate": 50,
+        }
+
+    async def fake_results():
+        return [
+            dict(BATCH_RAW_RESULT, url="https://testville.example/"),
+            {
+                "url": "https://broken.example/",
+                "success": False,
+                "error": {"message": "Navigation timeout"},
+                "timings": {"total": 60000},
+            },
+        ]
+
+    indexed = {}
+
+    async def fake_index(url, details, text):
+        indexed[url] = f"doc_{url.split('//')[1].split('.')[0]}"
+        return indexed[url]
+
+    monkeypatch.setattr(batch_module, "start_batch_on_service", fake_start)
+    monkeypatch.setattr(batch_module, "get_batch_status_on_service", fake_status)
+    monkeypatch.setattr(batch_module, "get_batch_results_on_service", fake_results)
+    monkeypatch.setattr(batch_module, "_index_website", fake_index)
+
+    from app import store
+
+    run = store.create_run("scraper", "test timeout", status="queued")
+    batch_id = run["id"]
+    batch_module._active_batches.add(batch_id)
+    asyncio.run(
+        run_scraper_batch(
+            batch_id,
+            ["https://testville.example/", "https://broken.example/"],
+            [],
+            4,
+        )
+    )
+
+    state = batch_module.get_batch_state(batch_id)
+    assert state["status"] == "error"
+    assert "too long" in state["error"]
+    assert state["succeeded"] == 1
+    assert state["failed"] == 1
+    by_url = {r["url"]: r for r in state["results"]}
+    good = by_url["https://testville.example/"]
+    assert good["indexed"] is True
+    assert good["doc_id"] == "doc_testville"
+    bad = by_url["https://broken.example/"]
+    assert bad["indexed"] is False
+    assert bad["doc_id"] is None
+    assert list(indexed) == ["https://testville.example/"]
+    assert batch_id not in batch_module._active_batches
+
+
+def test_run_batch_timeout_without_results_still_fails_cleanly(monkeypatch):
+    # Deadline hits before the service returned any result:
+    # no indexing to do, batch just fails with the timeout error.
+    import time as time_mod
+
+    monkeypatch.setattr(batch_module, "BATCH_POLL_SECONDS", 0)
+
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(time_mod, "monotonic", lambda: clock["t"])
+
+    async def fake_start(urls, workers):
+        return {"status": "Scraping started", "total": 1, "workers": 4}
+
+    async def fake_status():
+        clock["t"] = 2000.0
+        return {
+            "isScrapingInProgress": True,
+            "totalUrls": 1,
+            "completedUrls": 0,
+            "avgTimePerUrl": 0,
+            "estimatedTimeRemaining": 0,
+            "successRate": 0,
+        }
+
+    async def fake_results():
+        return []
+
+    indexed = []
+
+    async def fake_index(url, details, text):
+        indexed.append(url)
+        return "doc_x"
+
+    monkeypatch.setattr(batch_module, "start_batch_on_service", fake_start)
+    monkeypatch.setattr(batch_module, "get_batch_status_on_service", fake_status)
+    monkeypatch.setattr(batch_module, "get_batch_results_on_service", fake_results)
+    monkeypatch.setattr(batch_module, "_index_website", fake_index)
+
+    from app import store
+
+    run = store.create_run("scraper", "test timeout empty", status="queued")
+    batch_id = run["id"]
+    batch_module._active_batches.add(batch_id)
+    asyncio.run(
+        run_scraper_batch(batch_id, ["https://example.com/"], [], 4)
+    )
+
+    state = batch_module.get_batch_state(batch_id)
+    assert state["status"] == "error"
+    assert "too long" in state["error"]
+    assert indexed == []
+    assert len(state["results"]) == 1
+    assert state["results"][0]["success"] is False
+    assert state["results"][0]["indexed"] is False
+    assert batch_id not in batch_module._active_batches
+
+
 def test_run_batch_failed_row_and_service_busy(monkeypatch):
     monkeypatch.setattr(batch_module, "BATCH_POLL_SECONDS", 0)
 

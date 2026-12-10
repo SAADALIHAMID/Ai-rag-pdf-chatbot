@@ -425,6 +425,43 @@ def _map_raw_results(
     return rows
 
 
+async def _index_rows(
+    batch_id: str,
+    status: Dict[str, Any],
+    rows: List[Dict[str, Any]],
+    public: List[Dict[str, Any]],
+) -> int:
+    """Index every successful row as a DocuMind document
+    (source_type "website", hash dedupe) and sync doc_id/indexed
+    into the public copies. Returns the number indexed. A row
+    whose indexing fails stays a success — indexing is secondary.
+    Used by the normal path AND the timeout path, so a slow batch
+    never discards the sites it did finish."""
+    indexed = 0
+    for i, row in enumerate(rows):
+        if not row.get("success"):
+            continue
+        from app.schemas import WebsiteDetails as _Details
+
+        details = _Details(**(row.get("details") or {}))
+        doc_id = await _index_website(
+            row["url"], details, row.get("_doc_text") or ""
+        )
+        if doc_id:
+            row["doc_id"] = doc_id
+            row["indexed"] = True
+            indexed += 1
+            for pub in public:
+                if pub.get("url") == row["url"]:
+                    pub["doc_id"] = doc_id
+                    pub["indexed"] = True
+                    break
+        status["stage"] = f"Indexing documents {i + 1}/{len(rows)}…"
+        status["progress"] = min(99, 90 + int(9 * (i + 1) / max(len(rows), 1)))
+        _save_state(batch_id, status)
+    return indexed
+
+
 async def run_scraper_batch(
     batch_id: str,
     urls: List[str],
@@ -441,6 +478,9 @@ async def run_scraper_batch(
     status["stage"] = "Starting the scraper service…"
     status["progress"] = 5
     _save_state(batch_id, status)
+    # Rows collected during polling. Kept outside the try so the
+    # TimeoutError handler can index what already scraped.
+    latest_rows: List[Dict[str, Any]] = []
     try:
         # 1. Start the tool's batch run.
         try:
@@ -460,7 +500,6 @@ async def run_scraper_batch(
         #    exactly like its own UI) until it stops.
         deadline = started + BATCH_SCRAPE_TIMEOUT_SECONDS
         status_failures = 0
-        latest_rows: List[Dict[str, Any]] = []
         while True:
             if time.monotonic() > deadline:
                 raise TimeoutError(
@@ -534,26 +573,7 @@ async def run_scraper_batch(
         status["progress"] = 90
         _save_state(batch_id, status)
 
-        indexed = 0
-        for i, row in enumerate(rows):
-            if not row["success"]:
-                continue
-            from app.schemas import WebsiteDetails as _Details
-
-            details = _Details(**(row["details"] or {}))
-            doc_id = await _index_website(row["url"], details, row.get("_doc_text") or "")
-            if doc_id:
-                row["doc_id"] = doc_id
-                row["indexed"] = True
-                indexed += 1
-                for pub in public:
-                    if pub["url"] == row["url"]:
-                        pub["doc_id"] = doc_id
-                        pub["indexed"] = True
-                        break
-            status["stage"] = f"Indexing documents {i + 1}/{len(rows)}…"
-            status["progress"] = min(99, 90 + int(9 * (i + 1) / max(len(rows), 1)))
-            _save_state(batch_id, status)
+        indexed = await _index_rows(batch_id, status, rows, public)
 
         status["status"] = "done"
         status["stage"] = "Done"
@@ -575,6 +595,26 @@ async def run_scraper_batch(
         except Exception:
             logger.debug("Batch finalize save failed for %s", batch_id, exc_info=True)
     except TimeoutError as exc:
+        # Index whatever already scraped before failing: a batch
+        # that hit the deadline must not discard the sites it did
+        # finish — those become documents, failed rows stay failed.
+        if latest_rows:
+            public = [
+                {k: v for k, v in r.items() if k != "_doc_text"}
+                for r in latest_rows
+            ]
+            status["results"] = list(pre_failed) + public
+            summary = _summarize_results(status["results"])
+            status["completed"] = len(status["results"])
+            status["succeeded"] = summary["succeeded"]
+            status["failed"] = summary["failed"]
+            status["emailsFound"] = summary["emailsFound"]
+            status["phonesFound"] = summary["phonesFound"]
+            status["domainStats"] = summary["domainStats"]
+            status["stage"] = "Indexing scraped sites as documents…"
+            status["progress"] = 90
+            _save_state(batch_id, status)
+            await _index_rows(batch_id, status, latest_rows, public)
         _fail_batch(batch_id, status, str(exc), started)
     except RuntimeError as exc:
         _fail_batch(batch_id, status, str(exc), started)
