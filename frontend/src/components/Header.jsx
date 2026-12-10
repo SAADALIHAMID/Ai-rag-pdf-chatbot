@@ -28,31 +28,31 @@ export default function Header({
         : 'bg-rose-500';
 
   return (
-    <header className="header-gradient h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between select-none relative z-30 shadow-sm">
+    <header className="header-gradient h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-3 sm:px-6 flex items-center justify-between select-none relative z-30 shadow-sm">
       
       {/* Left: Brand & Sidebar Toggle */}
-      <div className="flex items-center space-x-3.5">
+      <div className="flex items-center space-x-2 sm:space-x-3.5 min-w-0">
         <button
           type="button"
           onClick={onToggleSidebar}
           aria-label={isSidebarOpen ? 'Collapse documents panel' : 'Expand documents panel'}
           aria-expanded={isSidebarOpen}
-          className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 transition-all border border-transparent hover:border-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          className="btn-icon border border-transparent hover:border-slate-200"
         >
           {isSidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeft className="w-4 h-4" />}
         </button>
 
-        <div className="flex items-center space-x-2.5">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 flex items-center justify-center shadow-md shadow-fuchsia-200 text-white font-bold">
+        <div className="flex items-center space-x-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 flex items-center justify-center shadow-md shadow-fuchsia-200 text-white font-bold shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
 
-          <div>
-            <div className="flex items-center space-x-2">
-              <span className="font-extrabold text-sm tracking-tight text-slate-900">
+          <div className="min-w-0">
+            <div className="flex items-center space-x-2 min-w-0">
+              <span className="font-extrabold text-[13px] sm:text-sm tracking-tight text-slate-900 truncate">
                 DocuMind<span className="text-gradient">.ai</span>
               </span>
-              <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white border border-transparent shadow-sm shadow-indigo-200">
+              <span className="hidden md:inline-flex shrink-0 text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white border border-transparent shadow-sm shadow-indigo-200">
                 Enterprise RAG
               </span>
               <span className="hidden md:inline-flex text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 items-center gap-1">
@@ -68,12 +68,12 @@ export default function Header({
       </div>
 
       {/* Right: Backend Health, Document Quick Selector & Actions */}
-      <div className="flex items-center space-x-2.5">
+      <div className="flex items-center space-x-2.5 min-w-0">
 
         {/* Backend health — was computed but never displayed */}
         <span
           aria-live="polite"
-          className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600"
+          className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200/80"
         >
           <span className={`w-1.5 h-1.5 rounded-full ${healthDot}`} />
           {healthLabel}
@@ -90,7 +90,7 @@ export default function Header({
             onChange={(e) => onSelectDoc(e.target.value)}
             disabled={documentsLoading}
             aria-label="Select active document"
-            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[180px] sm:max-w-[260px] truncate transition-colors shadow-sm"
+            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 shadow-sm transition-all focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[120px] sm:max-w-[260px] truncate"
           >
             {documentsLoading ? (
               <option value="">Loading documents…</option>
@@ -113,7 +113,7 @@ export default function Header({
           href="https://github.com"
           target="_blank"
           rel="noreferrer"
-          className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition-all shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+          className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:scale-[0.98]"
         >
           <Github className="w-3.5 h-3.5" />
           <span>GitHub</span>

@@ -52,18 +52,18 @@ function agentMeta(agent) {
 function statusChip(run) {
   if (run.status === 'done')
     return (
-      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-full">
+      <span className="ui-chip ui-chip-emerald">
         <CheckCircle2 className="w-3 h-3" /> Done
       </span>
     );
   if (run.status === 'error')
     return (
-      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded-full">
+      <span className="ui-chip ui-chip-rose">
         <AlertCircle className="w-3 h-3" /> Failed
       </span>
     );
   return (
-    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-full">
+    <span className="ui-chip ui-chip-amber">
       <Loader2 className="w-3 h-3 animate-spin" />
       {run.progress ? `${run.progress}%` : 'Working…'}
     </span>
@@ -276,20 +276,20 @@ export default function HistoryPanel() {
             setDetail(null);
             loadRuns();
           }}
-          className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 self-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
+          className="btn-sub btn-ghost self-start"
         >
           <ArrowLeft className="w-3.5 h-3.5" /> Back to history
         </button>
         {detailLoading || !detail ? (
-          <p className="text-xs text-slate-400 text-center py-4">Loading run…</p>
+          <p className="text-xs text-slate-500 text-center py-4">Loading run…</p>
         ) : (
-          <div className="bg-gradient-to-b from-amber-50/80 to-white rounded-2xl border border-amber-200/70 shadow-md shadow-amber-100/60 p-4 flex flex-col gap-3 overflow-y-auto min-h-0">
+          <div className="ui-card-tint ui-tint-amber flex flex-col gap-3 overflow-y-auto min-h-0">
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-bold text-slate-900 break-words">
                   {detail.title || 'Run'}
                 </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
+                <p className="text-[11px] text-slate-500 mt-0.5">
                   {agentMeta(detail.agent).label}
                   {detail.updated_at ? ` · ${formatTime(detail.updated_at)}` : ''}
                 </p>
@@ -302,7 +302,7 @@ export default function HistoryPanel() {
             {Array.isArray(detail.steps) && detail.steps.length > 0 && (
               <div className="flex flex-col gap-1">
                 {detail.steps.slice(-5).map((step, i) => (
-                  <p key={i} className="text-[11px] text-slate-400 truncate">
+                  <p key={i} className="text-[11px] text-slate-500 truncate">
                     {step}
                   </p>
                 ))}
@@ -317,13 +317,13 @@ export default function HistoryPanel() {
 
   return (
     <div className="flex flex-col gap-3 min-h-0 flex-1">
-      <div className="flex items-start gap-2.5 shrink-0">
-        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-amber-200">
+      <div className="ui-panel-head shrink-0">
+        <div className="ui-panel-icon ui-ico-amber">
           <History className="w-5 h-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-bold text-slate-900">History</h2>
-          <p className="text-[11px] text-slate-500 leading-relaxed mt-0.5">
+          <h2 className="ui-panel-title">History</h2>
+          <p className="ui-panel-sub">
             Every agent run, saved — research, CV and chats.
             Reopen any of them without re-running the agent.
           </p>
@@ -333,7 +333,7 @@ export default function HistoryPanel() {
           onClick={loadRuns}
           aria-label="Refresh history"
           title="Refresh"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 shrink-0"
+          className="btn-icon hover:text-amber-600 hover:bg-amber-50"
         >
           <RefreshCw className="w-4 h-4" />
         </button>
@@ -357,18 +357,19 @@ export default function HistoryPanel() {
       </div>
 
       {error && (
-        <p className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-xl px-3 py-2 shrink-0">
-          {error}
-        </p>
+        <div className="ui-alert-error shrink-0">
+          <span className="font-medium">{error}</span>
+        </div>
       )}
 
       {loading ? (
-        <p className="text-xs text-slate-400 text-center py-4">Loading history…</p>
+        <p className="text-xs text-slate-500 text-center py-4">Loading history…</p>
       ) : runs.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center">
-          <History className="w-5 h-5 text-slate-300 mx-auto mb-2" />
-          <p className="text-xs text-slate-500 leading-relaxed">
-            No runs yet. Research something, analyze
+        <div className="ui-empty">
+          <History className="ui-empty-icon" />
+          <p className="ui-empty-title">No runs yet</p>
+          <p className="ui-empty-hint">
+            Research something, analyze
             a CV or ask the agent — each run will be saved here.
           </p>
         </div>
@@ -386,7 +387,7 @@ export default function HistoryPanel() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') openRun(run.id);
                 }}
-                className="group flex items-start gap-2 px-3 py-2.5 rounded-xl border bg-white border-slate-200/80 hover:border-amber-200 hover:bg-amber-50/40 cursor-pointer transition-colors"
+                className="ui-row ui-row-amber group"
               >
                 <div
                   className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${meta.color}`}
@@ -397,10 +398,10 @@ export default function HistoryPanel() {
                   <p className="text-xs font-semibold text-slate-700 truncate">
                     {run.title || 'Untitled run'}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                  <p className="text-[11px] text-slate-500 mt-0.5 truncate">
                     {run.result_summary || run.stage || meta.label}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5">
+                  <p className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
                     {statusChip(run)}
                     {run.updated_at ? ` · ${formatTime(run.updated_at)}` : ''}
                   </p>
@@ -411,7 +412,7 @@ export default function HistoryPanel() {
                   disabled={deletingId === run.id}
                   aria-label={`Delete run ${run.title || run.id}`}
                   title="Delete this run"
-                  className="text-slate-300 hover:text-rose-600 transition-colors shrink-0 mt-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded p-0.5 disabled:opacity-40"
+                  className="text-slate-300 hover:text-rose-600 transition-colors shrink-0 mt-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg p-1.5 disabled:opacity-40"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -421,7 +422,7 @@ export default function HistoryPanel() {
         </div>
       )}
 
-      <p className="text-[11px] text-slate-400 leading-relaxed shrink-0">
+      <p className="text-[11px] text-slate-500 leading-relaxed shrink-0">
         Runs are saved on the server. Without a database configured they
         live in memory and are lost when the server restarts.
       </p>

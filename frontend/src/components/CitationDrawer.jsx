@@ -47,7 +47,7 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
         {/* Drawer Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-gradient-to-r from-indigo-50 via-violet-50 to-fuchsia-50 shrink-0">
           <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 flex items-center justify-center text-white shadow-md shadow-violet-200">
+            <div className="ui-panel-icon ui-ico-indigo">
               <Layers className="w-4 h-4" />
             </div>
             <div>
@@ -55,7 +55,7 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
                 <h2 className="text-sm font-bold text-slate-900">
                   Verified Source Citations
                 </h2>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                <span className="ui-chip ui-chip-emerald font-mono">
                   Top 3 Cross-Attention
                 </span>
               </div>
@@ -69,7 +69,7 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
             type="button"
             onClick={onClose}
             aria-label="Close citations panel"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="btn-icon"
           >
             <X className="w-4 h-4" />
           </button>
@@ -81,7 +81,7 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
             sources.map((src, i) => (
               <div
                 key={src.chunk_id || i}
-                className="p-4 rounded-xl border border-slate-200/90 bg-slate-50/40 hover:bg-white hover:border-violet-300 transition-all duration-150 shadow-sm group"
+                className="ui-card hover:border-violet-300 transition-all duration-150 group"
               >
                 {/* Source Metadata Header */}
                 <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-200/70 text-xs">
@@ -99,14 +99,14 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
                   </div>
 
                   <div className="flex items-center space-x-2">
-                    <span className="font-mono text-[10px] px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 border border-purple-200 font-bold">
+                    <span className="ui-chip ui-chip-indigo font-mono">
                       Score: {src.score}
                     </span>
                     <button
                       type="button"
                       onClick={() => handleCopy(src.text, i)}
                       aria-label={`Copy source ${i + 1} text`}
-                      className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                     >
                       {copiedIndex === i ? (
                         <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -124,9 +124,9 @@ export default function CitationDrawer({ isOpen, onClose, sources, retrievalTime
               </div>
             ))
           ) : (
-            <div className="text-center py-12 text-slate-400">
-              <BookOpen className="w-8 h-8 mx-auto mb-2 opacity-30 text-slate-400" />
-              <p className="text-xs font-medium">No citations associated with this query.</p>
+            <div className="ui-empty">
+              <BookOpen className="ui-empty-icon" />
+              <p className="ui-empty-title">No citations associated with this query.</p>
             </div>
           )}
         </div>

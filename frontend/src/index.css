@@ -126,3 +126,153 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* ============================================================
+   Design system — one shared recipe per element, so every tab
+   and panel reads as a single product (Google-level consistency).
+   Accent identity stays per feature (indigo Documents, sky
+   Research, fuchsia CV, rose Scraper, emerald Chats, amber
+   History); geometry, type, spacing, shadows and focus states
+   are identical everywhere. Presentation only — no behaviour
+   or copy changes live here.
+   ============================================================ */
+@layer components {
+  /* --- Cards --- */
+  .ui-card {
+    @apply rounded-2xl border border-slate-200/80 bg-white p-4;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.03);
+  }
+  /* Tinted panel card: soft accent wash at the top fading to white. */
+  .ui-card-tint {
+    @apply rounded-2xl border p-4;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.03);
+  }
+  .ui-tint-indigo { background-image: linear-gradient(to bottom, rgba(238, 242, 255, 0.85), #ffffff); border-color: rgba(199, 210, 254, 0.7); }
+  .ui-tint-sky { background-image: linear-gradient(to bottom, rgba(240, 249, 255, 0.9), #ffffff); border-color: rgba(186, 230, 253, 0.7); }
+  .ui-tint-fuchsia { background-image: linear-gradient(to bottom, rgba(253, 244, 255, 0.8), #ffffff); border-color: rgba(245, 208, 254, 0.8); }
+  .ui-tint-rose { background-image: linear-gradient(to bottom, rgba(255, 241, 242, 0.8), #ffffff); border-color: rgba(254, 205, 211, 0.7); }
+  .ui-tint-amber { background-image: linear-gradient(to bottom, rgba(255, 251, 235, 0.8), #ffffff); border-color: rgba(253, 230, 138, 0.7); }
+
+  /* --- Panel header: 36px gradient icon tile + title + subtitle --- */
+  .ui-panel-head { @apply flex items-start gap-2.5 min-w-0; }
+  .ui-panel-icon {
+    @apply w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0;
+    box-shadow: 0 4px 10px -2px rgba(15, 23, 42, 0.25);
+  }
+  .ui-ico-indigo { background-image: linear-gradient(to bottom right, #6366f1, #8b5cf6); }
+  .ui-ico-sky { background-image: linear-gradient(to bottom right, #0ea5e9, #06b6d4); }
+  .ui-ico-fuchsia { background-image: linear-gradient(to bottom right, #d946ef, #ec4899); }
+  .ui-ico-rose { background-image: linear-gradient(to bottom right, #f43f5e, #ef4444); }
+  .ui-ico-emerald { background-image: linear-gradient(to bottom right, #10b981, #14b8a6); }
+  .ui-ico-amber { background-image: linear-gradient(to bottom right, #f59e0b, #f97316); }
+  .ui-panel-title { @apply text-sm font-bold text-slate-900 tracking-tight; }
+  .ui-panel-sub { @apply text-[11px] text-slate-500 leading-relaxed mt-0.5; }
+
+  /* --- Section label: 11px bold uppercase, slate-500 --- */
+  .ui-section-label { @apply text-[11px] font-bold uppercase tracking-wider text-slate-500; }
+
+  /* --- Buttons: one geometry, one focus treatment everywhere --- */
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-[13px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98];
+  }
+  .btn-indigo { background-image: linear-gradient(to right, #6366f1, #8b5cf6); color: #fff; box-shadow: 0 4px 12px -4px rgba(99, 102, 241, 0.55); }
+  .btn-indigo:hover { background-image: linear-gradient(to right, #4f46e5, #7c3aed); }
+  .btn-sky { background-image: linear-gradient(to right, #0ea5e9, #06b6d4); color: #fff; box-shadow: 0 4px 12px -4px rgba(14, 165, 233, 0.55); }
+  .btn-sky:hover { background-image: linear-gradient(to right, #0284c7, #0891b2); }
+  .btn-fuchsia { background-image: linear-gradient(to right, #d946ef, #ec4899); color: #fff; box-shadow: 0 4px 12px -4px rgba(217, 70, 239, 0.55); }
+  .btn-fuchsia:hover { background-image: linear-gradient(to right, #c026d3, #db2777); }
+  .btn-rose { background-image: linear-gradient(to right, #f43f5e, #ef4444); color: #fff; box-shadow: 0 4px 12px -4px rgba(244, 63, 94, 0.55); }
+  .btn-rose:hover { background-image: linear-gradient(to right, #e11d48, #dc2626); }
+  .btn-emerald { background-image: linear-gradient(to right, #10b981, #14b8a6); color: #fff; box-shadow: 0 4px 12px -4px rgba(16, 185, 129, 0.55); }
+  .btn-emerald:hover { background-image: linear-gradient(to right, #059669, #0d9488); }
+  .btn-secondary {
+    @apply bg-white border border-slate-200 text-slate-700 shadow-sm hover:bg-slate-50 hover:border-slate-300;
+  }
+  .btn-ghost {
+    @apply bg-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-800;
+  }
+  /* Small action button (sub-header, toolbars): 28px tall, 11px text. */
+  .btn-sub {
+    @apply inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-[11px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed active:scale-[0.98];
+  }
+  /* Compact button: same recipe, smaller — export buttons, inline CTAs. */
+  .btn-sm { padding: 6px 12px; font-size: 11px; border-radius: 10px; }
+  /* Icon-only button: 36px touch target, never smaller. */
+  .btn-icon {
+    @apply inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 shrink-0;
+  }
+
+  /* --- Inputs: one recipe, one indigo focus treatment --- */
+  .ui-input {
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 shadow-sm transition-all focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 disabled:bg-slate-50 disabled:opacity-60;
+  }
+  .ui-textarea {
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-relaxed text-slate-800 placeholder:text-slate-400 shadow-sm transition-all resize-y focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 disabled:bg-slate-50 disabled:opacity-60;
+  }
+
+  /* --- Alerts --- */
+  .ui-alert-error {
+    @apply flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700;
+  }
+
+  /* --- Empty state: dashed border, centered icon, title + hint --- */
+  .ui-empty {
+    @apply rounded-xl border border-dashed border-slate-300 px-4 py-8 text-center;
+  }
+  .ui-empty-icon { @apply w-8 h-8 mx-auto mb-2 text-slate-300; }
+  .ui-empty-title { @apply text-xs font-semibold text-slate-600; }
+  .ui-empty-hint { @apply text-[11px] text-slate-500 mt-0.5 leading-relaxed max-w-xs mx-auto; }
+
+  /* --- Chips: 11px semibold pills --- */
+  .ui-chip {
+    @apply inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap;
+  }
+  .ui-chip-emerald { @apply bg-emerald-50 text-emerald-700 border-emerald-200; }
+  .ui-chip-rose { @apply bg-rose-50 text-rose-700 border-rose-200; }
+  .ui-chip-amber { @apply bg-amber-50 text-amber-800 border-amber-200; }
+  .ui-chip-sky { @apply bg-sky-50 text-sky-700 border-sky-200; }
+  .ui-chip-slate { @apply bg-slate-100 text-slate-600 border-slate-200; }
+  .ui-chip-indigo { @apply bg-indigo-50 text-indigo-700 border-indigo-200; }
+
+  /* --- Progress: 8px track, gradient fill --- */
+  .ui-progress {
+    @apply w-full bg-slate-100 rounded-full h-2 overflow-hidden;
+  }
+  .ui-progress-fill {
+    @apply h-full rounded-full transition-all duration-300;
+  }
+  .ui-progress-indigo { background-image: linear-gradient(to right, #6366f1, #8b5cf6, #d946ef); }
+  .ui-progress-sky { background-image: linear-gradient(to right, #0ea5e9, #06b6d4, #14b8a6); }
+  .ui-progress-rose { background-image: linear-gradient(to right, #f43f5e, #ef4444, #f97316); }
+
+  /* --- List rows (History / Chats): one recipe, accent hover --- */
+  .ui-row {
+    @apply flex items-start gap-2 px-3 py-2.5 rounded-xl border bg-white border-slate-200/80 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500;
+  }
+  .ui-row-amber:hover { border-color: #fcd34d; background-color: rgba(255, 251, 235, 0.6); }
+  .ui-row-emerald:hover { border-color: #6ee7b7; background-color: rgba(236, 253, 245, 0.6); }
+  .ui-row-active-emerald { border-color: #6ee7b7; background-image: linear-gradient(to right, #ecfdf5, #ccfbf1); }
+
+  /* --- Stat card (Scraper statistics) --- */
+  .ui-stat {
+    @apply rounded-xl border border-slate-200/80 bg-white p-3 text-center;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  .ui-stat-label { @apply text-[10px] font-semibold uppercase tracking-wide text-slate-500 leading-tight; }
+  .ui-stat-value { @apply text-base font-bold text-slate-800 mt-1; }
+
+  /* --- Dropzone: dashed, one hover/drag treatment --- */
+  .ui-dropzone {
+    @apply flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500;
+  }
+  .ui-dropzone:hover { border-color: #a5b4fc; background-color: rgba(238, 242, 255, 0.4); }
+  .ui-dropzone.is-dragging { border-color: #818cf8; background-color: rgba(238, 242, 255, 0.6); }
+
+  /* --- Keyboard hint --- */
+  .ui-kbd {
+    @apply px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-mono text-slate-600;
+  }
+}
+
+/* Mobile tap feedback + tap-target floor for icon buttons. */
+button { -webkit-tap-highlight-color: transparent; }

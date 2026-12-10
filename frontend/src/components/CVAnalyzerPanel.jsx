@@ -38,17 +38,17 @@ const CATEGORY_LABELS = {
 
 const SEVERITY_STYLE = {
   high: {
-    chip: 'bg-red-100 text-red-700 border-red-200',
+    chip: 'ui-chip-rose',
     label: 'High priority',
     icon: AlertTriangle,
   },
   medium: {
-    chip: 'bg-amber-100 text-amber-800 border-amber-200',
+    chip: 'ui-chip-amber',
     label: 'Medium priority',
     icon: AlertCircle,
   },
   low: {
-    chip: 'bg-blue-100 text-blue-700 border-blue-200',
+    chip: 'ui-chip-sky',
     label: 'Low priority',
     icon: Info,
   },
@@ -96,9 +96,9 @@ function CategoryBar({ label, value }) {
     value >= 75 ? 'bg-emerald-500' : value >= 55 ? 'bg-violet-500' : value >= 40 ? 'bg-amber-500' : 'bg-rose-500';
   return (
     <div className="flex items-center gap-3">
-      <span className="w-36 text-xs font-medium text-slate-600 shrink-0">{label}</span>
-      <div className="flex-1 h-2 rounded-full bg-slate-200 overflow-hidden">
-        <div className={`h-full rounded-full ${color}`} style={{ width: `${value}%` }} />
+      <span className="w-36 text-xs font-medium text-slate-600 shrink-0 truncate">{label}</span>
+      <div className="ui-progress flex-1">
+        <div className={`ui-progress-fill ${color}`} style={{ width: `${value}%` }} />
       </div>
       <span className="w-8 text-right text-xs font-semibold text-slate-700">{value}</span>
     </div>
@@ -216,14 +216,14 @@ export default function CVAnalyzerPanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="rounded-2xl border border-fuchsia-200/80 bg-gradient-to-b from-fuchsia-50/80 to-white p-4 shadow-md shadow-fuchsia-100/60">
-        <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 rounded-lg bg-gradient-to-br from-fuchsia-500 to-pink-500 p-2 text-white shadow-md shadow-fuchsia-200">
+      <div className="ui-card-tint ui-tint-fuchsia">
+        <div className="ui-panel-head">
+          <div className="ui-panel-icon ui-ico-fuchsia">
             <FileText className="h-5 w-5" />
           </div>
-          <div>
-            <h3 className="text-sm font-semibold text-slate-800">CV Analyzer</h3>
-            <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
+          <div className="min-w-0">
+            <h3 className="ui-panel-title">CV Analyzer</h3>
+            <p className="ui-panel-sub">
               Upload your CV and get a professional review: an overall score, what is
               already strong, what needs fixing, and the three most important
               improvements — each backed by a quote from your own CV.
@@ -248,9 +248,7 @@ export default function CVAnalyzerPanel() {
             setDragOver(false);
             pickFile(e.dataTransfer.files?.[0]);
           }}
-          className={`mt-3 flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${
-            dragOver ? 'border-fuchsia-400 bg-fuchsia-50/60' : 'border-slate-300 bg-slate-50 hover:border-fuchsia-300'
-          }`}
+          className={`ui-dropzone mt-3 ${dragOver ? 'is-dragging' : ''}`}
         >
           <Upload className="h-6 w-6 text-slate-400" />
           <p className="text-xs font-medium text-slate-600">
@@ -271,7 +269,7 @@ export default function CVAnalyzerPanel() {
             type="button"
             onClick={handleAnalyze}
             disabled={!file || stage === 'analyzing'}
-            className="flex-1 rounded-xl bg-gradient-to-r from-fuchsia-500 to-pink-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-fuchsia-200 transition-all hover:from-fuchsia-600 hover:to-pink-600 disabled:cursor-not-allowed disabled:bg-slate-300"
+            className="btn btn-fuchsia flex-1"
           >
             {stage === 'analyzing' ? (
               <span className="inline-flex items-center gap-2">
@@ -286,7 +284,7 @@ export default function CVAnalyzerPanel() {
             <button
               type="button"
               onClick={handleReset}
-              className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              className="btn btn-secondary"
             >
               New CV
             </button>
@@ -294,7 +292,7 @@ export default function CVAnalyzerPanel() {
         </div>
 
         {stage === 'error' && errorMessage && (
-          <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">
+          <div className="ui-alert-error mt-3">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{errorMessage}</span>
           </div>
@@ -304,7 +302,7 @@ export default function CVAnalyzerPanel() {
       {stage === 'done' && report && (
         <div className="flex flex-col gap-4">
           {/* Overall score */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="ui-card">
             {report.overall_score != null ? (
               <div className="flex items-center gap-4">
                 <ScoreRing score={report.overall_score} />
@@ -337,7 +335,7 @@ export default function CVAnalyzerPanel() {
 
           {/* Top 3 fixes */}
           {report.top_fixes?.length > 0 && (
-            <div className="rounded-2xl border border-fuchsia-200 bg-fuchsia-50/60 p-4 shadow-sm">
+            <div className="ui-card-tint ui-tint-fuchsia">
               <div className="flex items-center gap-2">
                 <Target className="h-4 w-4 text-fuchsia-600" />
                 <h4 className="text-sm font-semibold text-slate-800">Top 3 fixes — start here</h4>
@@ -357,7 +355,7 @@ export default function CVAnalyzerPanel() {
 
           {/* Category scores */}
           {report.category_scores && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="ui-card">
               <h4 className="text-sm font-semibold text-slate-800">Category scores</h4>
               <div className="mt-3 flex flex-col gap-2.5">
                 {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
@@ -369,7 +367,7 @@ export default function CVAnalyzerPanel() {
 
           {/* Strengths */}
           {report.strengths?.length > 0 && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="ui-card">
               <div className="flex items-center gap-2">
                 <Award className="h-4 w-4 text-emerald-600" />
                 <h4 className="text-sm font-semibold text-slate-800">What is already strong</h4>
@@ -392,7 +390,7 @@ export default function CVAnalyzerPanel() {
 
           {/* Issues */}
           {report.issues?.length > 0 && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="ui-card">
               <div className="flex items-center gap-2">
                 <TrendingUp className="h-4 w-4 text-slate-600" />
                 <h4 className="text-sm font-semibold text-slate-800">
@@ -407,7 +405,7 @@ export default function CVAnalyzerPanel() {
                     <div key={i} className="rounded-xl border border-slate-200 bg-white px-3 py-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${sev.chip}`}
+                          className={`ui-chip ${sev.chip}`}
                         >
                           <SevIcon className="h-3 w-3" />
                           {sev.label}
@@ -434,7 +432,7 @@ export default function CVAnalyzerPanel() {
 
           {/* Measured checks */}
           {checks && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="ui-card">
               <h4 className="text-sm font-semibold text-slate-800">Measured checks</h4>
               <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
                 <div className="rounded-lg bg-slate-50 px-3 py-2">
@@ -487,7 +485,7 @@ export default function CVAnalyzerPanel() {
             </div>
           )}
           {/* Phase 5b: job-description match */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="ui-card">
             <div className="flex items-center gap-2">
               <Briefcase className="h-4 w-4 text-slate-600" />
               <h4 className="text-sm font-semibold text-slate-800">Match against a job</h4>
@@ -501,12 +499,12 @@ export default function CVAnalyzerPanel() {
               onChange={(e) => setJobDescription(e.target.value)}
               placeholder="Paste the full job description here…"
               rows={5}
-              className="mt-3 w-full resize-y rounded-xl border border-slate-300 px-3 py-2 text-xs leading-relaxed text-slate-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+              className="ui-textarea mt-3"
             />
             <button
               onClick={handleMatch}
               disabled={matchStage === 'matching' || jobDescription.trim().length < 30}
-              className="mt-2 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-fuchsia-500 to-pink-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-fuchsia-200 hover:from-fuchsia-600 hover:to-pink-600 disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn btn-fuchsia mt-2"
             >
               {matchStage === 'matching' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -526,7 +524,7 @@ export default function CVAnalyzerPanel() {
                 <div className="flex items-center gap-3">
                   <div className="flex h-16 w-16 shrink-0 flex-col items-center justify-center rounded-full border-4 border-fuchsia-500">
                     <span className="text-xl font-bold text-slate-800">{matchReport.match_score}</span>
-                    <span className="text-[9px] font-medium text-slate-500">match</span>
+                    <span className="text-[10px] font-medium text-slate-500">match</span>
                   </div>
                   <div>
                     <p className="text-sm font-semibold text-slate-800">
@@ -602,7 +600,7 @@ export default function CVAnalyzerPanel() {
           </div>
 
           {/* Phase 5c: rebuilt CV download */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="ui-card">
             <div className="flex items-center gap-2">
               <FileText className="h-4 w-4 text-slate-600" />
               <h4 className="text-sm font-semibold text-slate-800">Rebuilt CV (PDF)</h4>
@@ -614,7 +612,7 @@ export default function CVAnalyzerPanel() {
             <button
               onClick={handleDownloadRebuilt}
               disabled={rebuildStage === 'rebuilding'}
-              className="mt-3 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-emerald-200 hover:from-emerald-600 hover:to-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn btn-emerald mt-3"
             >
               {rebuildStage === 'rebuilding' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

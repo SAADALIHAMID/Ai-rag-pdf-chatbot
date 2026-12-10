@@ -48,19 +48,20 @@ export default function ChatSessionsPanel({
       <button
         type="button"
         onClick={onNewSession}
-        className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-sm font-semibold shadow-md shadow-emerald-200 hover:from-emerald-600 hover:to-teal-600 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 shrink-0"
+        className="btn btn-emerald w-full shrink-0"
       >
         <Plus className="w-4 h-4" />
         New chat
       </button>
 
       {sessionsLoading ? (
-        <p className="text-xs text-slate-400 text-center py-4">Loading chats…</p>
+        <p className="text-xs text-slate-500 text-center py-4">Loading chats…</p>
       ) : sessions.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 p-4 text-center">
-          <MessageSquare className="w-5 h-5 text-slate-300 mx-auto mb-2" />
-          <p className="text-xs text-slate-500 leading-relaxed">
-            No saved chats yet. Turn on Agent mode and ask something — the
+        <div className="ui-empty">
+          <MessageSquare className="ui-empty-icon" />
+          <p className="ui-empty-title">No saved chats yet</p>
+          <p className="ui-empty-hint">
+            Turn on Agent mode and ask something — the
             conversation will be saved here and you can reopen it anytime.
           </p>
         </div>
@@ -77,10 +78,8 @@ export default function ChatSessionsPanel({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') onSelectSession(session.id);
                 }}
-                className={`group flex items-start gap-2 px-3 py-2.5 rounded-xl border cursor-pointer transition-colors ${
-                  isActive
-                    ? 'bg-gradient-to-r from-emerald-50 to-teal-50 border-emerald-200'
-                    : 'bg-white border-slate-200/80 hover:border-emerald-200 hover:bg-emerald-50/40'
+                className={`ui-row ui-row-emerald group ${
+                  isActive ? 'ui-row-active-emerald' : ''
                 }`}
               >
                 <MessageSquare
@@ -96,7 +95,7 @@ export default function ChatSessionsPanel({
                   >
                     {session.title || 'New chat'}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
+                  <p className="text-[11px] text-slate-500 mt-0.5">
                     {session.message_count || 0} messages
                     {session.updated_at ? ` · ${formatTime(session.updated_at)}` : ''}
                   </p>
@@ -107,7 +106,7 @@ export default function ChatSessionsPanel({
                   disabled={deletingId === session.id}
                   aria-label={`Delete chat ${session.title || session.id}`}
                   title="Delete this chat"
-                  className="text-slate-300 hover:text-rose-600 transition-colors shrink-0 mt-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded p-0.5 disabled:opacity-40"
+                  className="text-slate-300 hover:text-rose-600 transition-colors shrink-0 mt-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded-lg p-1.5 disabled:opacity-40"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -117,7 +116,7 @@ export default function ChatSessionsPanel({
         </div>
       )}
 
-      <p className="text-[11px] text-slate-400 leading-relaxed shrink-0">
+      <p className="text-[11px] text-slate-500 leading-relaxed shrink-0">
         Chats are saved on the server. Without a database configured they
         live in memory and are lost when the server restarts.
       </p>
