@@ -37,22 +37,22 @@ export default function Header({
           onClick={onToggleSidebar}
           aria-label={isSidebarOpen ? 'Collapse documents panel' : 'Expand documents panel'}
           aria-expanded={isSidebarOpen}
-          className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 transition-all border border-transparent hover:border-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 transition-all border border-transparent hover:border-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 shrink-0"
         >
           {isSidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeft className="w-4 h-4" />}
         </button>
 
-        <div className="flex items-center space-x-2.5">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 flex items-center justify-center shadow-md shadow-fuchsia-200 text-white font-bold">
+        <div className="flex items-center space-x-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 flex items-center justify-center shadow-md shadow-fuchsia-200 text-white font-bold shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
 
-          <div>
-            <div className="flex items-center space-x-2">
-              <span className="font-extrabold text-sm tracking-tight text-slate-900">
+          <div className="min-w-0">
+            <div className="flex items-center space-x-2 min-w-0">
+              <span className="font-extrabold text-sm tracking-tight text-slate-900 truncate">
                 DocuMind<span className="text-gradient">.ai</span>
               </span>
-              <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white border border-transparent shadow-sm shadow-indigo-200">
+              <span className="hidden md:inline-flex shrink-0 text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white border border-transparent shadow-sm shadow-indigo-200">
                 Enterprise RAG
               </span>
               <span className="hidden md:inline-flex text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 items-center gap-1">
@@ -68,7 +68,7 @@ export default function Header({
       </div>
 
       {/* Right: Backend Health, Document Quick Selector & Actions */}
-      <div className="flex items-center space-x-2.5">
+      <div className="flex items-center space-x-2.5 min-w-0">
 
         {/* Backend health — was computed but never displayed */}
         <span
@@ -90,7 +90,7 @@ export default function Header({
             onChange={(e) => onSelectDoc(e.target.value)}
             disabled={documentsLoading}
             aria-label="Select active document"
-            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[180px] sm:max-w-[260px] truncate transition-colors shadow-sm"
+            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[140px] sm:max-w-[260px] truncate transition-colors shadow-sm"
           >
             {documentsLoading ? (
               <option value="">Loading documents…</option>

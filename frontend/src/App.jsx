@@ -176,8 +176,14 @@ export default function App() {
           }`}
         >
           {/* Sidebar tab switcher: Documents | Research | CV Analyzer | Scraper | Chats | History
-              — each tab has its own accent gradient when active. */}
-          <div className="flex rounded-xl bg-white/85 backdrop-blur border border-slate-200/70 shadow-sm p-1 shrink-0" role="tablist" aria-label="Sidebar">
+              — each tab has its own accent gradient when active.
+              Two rows of three: six text tabs in one flex row cannot
+              fit a 320–350px sidebar (flex items refuse to shrink below
+              their min-content width, so the row overflowed right and
+              the last tab — History — was clipped behind the chat card,
+              while "CV Analyzer" wrapped onto two lines). A 3-column
+              grid keeps every tab visible on one line at any width. */}
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/85 backdrop-blur border border-slate-200/70 shadow-sm p-1 shrink-0" role="tablist" aria-label="Sidebar">
             {[
               { id: 'documents', label: 'Documents', active: 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-md shadow-indigo-200' },
               { id: 'research', label: 'Research', active: 'bg-gradient-to-r from-sky-500 to-cyan-500 text-white shadow-md shadow-sky-200' },
@@ -192,7 +198,7 @@ export default function App() {
                 role="tab"
                 aria-selected={sidebarTab === tab.id}
                 onClick={() => setSidebarTab(tab.id)}
-                className={`flex-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                className={`min-w-0 px-1 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold whitespace-nowrap truncate transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                   sidebarTab === tab.id
                     ? tab.active
                     : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100/80'

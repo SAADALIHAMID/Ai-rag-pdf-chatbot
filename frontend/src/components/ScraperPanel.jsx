@@ -281,7 +281,7 @@ export default function ScraperPanel({ onSelectDoc }) {
               role="tab"
               aria-selected={subTab === tab.id}
               onClick={() => setSubTab(tab.id)}
-              className={`flex-1 px-1 py-1.5 rounded-lg text-[11px] font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 ${
+              className={`min-w-0 flex-1 px-1 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap truncate transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 ${
                 subTab === tab.id
                   ? 'bg-gradient-to-r from-rose-500 to-red-500 text-white shadow-md shadow-rose-200'
                   : 'text-slate-500 hover:text-slate-800 hover:bg-white/70'
