@@ -20,14 +20,153 @@ class UploadResponse(BaseModel):
     total_chunks: Optional[int] = 0
     message: str
 
+class ScraperPerson(BaseModel):
+    """One person found on a scraped site (the tool's decision-maker
+    extraction). The tool returns objects with these exact keys; a
+    plain string is also accepted and treated as a full name."""
+    fullName: str = ""
+    firstName: str = ""
+    middleName: str = ""
+    lastName: str = ""
+    title: str = ""
+    source: str = ""
+    imageUrl: str = ""
+
+
+class ScraperSocialMedia(BaseModel):
+    """Social links per platform, exactly as the tool returns them:
+    a list of URLs per platform, plus allSocial (every link tagged
+    with its platform). The tool collects 15 platforms."""
+    facebook: List[str] = Field(default_factory=list)
+    twitter: List[str] = Field(default_factory=list)
+    linkedin: List[str] = Field(default_factory=list)
+    instagram: List[str] = Field(default_factory=list)
+    youtube: List[str] = Field(default_factory=list)
+    pinterest: List[str] = Field(default_factory=list)
+    whatsapp: List[str] = Field(default_factory=list)
+    telegram: List[str] = Field(default_factory=list)
+    tiktok: List[str] = Field(default_factory=list)
+    snapchat: List[str] = Field(default_factory=list)
+    reddit: List[str] = Field(default_factory=list)
+    medium: List[str] = Field(default_factory=list)
+    github: List[str] = Field(default_factory=list)
+    tumblr: List[str] = Field(default_factory=list)
+    vimeo: List[str] = Field(default_factory=list)
+    allSocial: List[Dict[str, str]] = Field(default_factory=list)
+
+
 class WebsiteDetails(BaseModel):
-    """Structured details extracted from a scraped website."""
+    """Structured details extracted from a scraped website — every
+    field the scraper service's extractPageData returns, nothing
+    dropped. Field names follow the tool's `data` object; `name` is
+    the tool's `title`, `description` is its `metaDescription`."""
     url: str
     name: str = ""
     description: str = ""
     emails: List[str] = Field(default_factory=list)
     phones: List[str] = Field(default_factory=list)
     headings: List[str] = Field(default_factory=list)
+    # Full fidelity (PR #20, batch Scraper section): the single-URL
+    # flow only carried name/description/emails/phones. These carry
+    # the rest of the tool's output through untouched.
+    primaryEmail: str = ""
+    primaryPhone: str = ""
+    logoUrl: Optional[str] = None
+    websiteInfo: str = ""
+    address: str = ""
+    businessHours: str = ""
+    personalNumber: str = ""
+    personNames: List[ScraperPerson] = Field(default_factory=list)
+    socialMedia: ScraperSocialMedia = Field(default_factory=ScraperSocialMedia)
+    # The tool's custom-selector fields (config.scrapeSelectors):
+    # `description` is the meta tag's innerText (usually ""), and
+    # `socialLinks` is the first social anchor's text. Kept verbatim
+    # so the batch shows exactly what the tool returned.
+    selectorDescription: str = ""
+    socialLinks: str = ""
+    successfulUrl: str = ""
+    timingsMs: Optional[int] = None
+
+
+class WebsiteScrapeRequest(BaseModel):
+    url: str = Field(..., description="Public http(s) website URL to scrape")
+
+
+class WebsiteScrapeResponse(BaseModel):
+    task_id: str
+    doc_id: str
+    filename: str
+    cached: bool
+    status: str
+    total_pages: Optional[int] = 0
+    total_chunks: Optional[int] = 0
+    message: str
+    url: str
+    details: WebsiteDetails
+
+
+class ScraperSiteResult(BaseModel):
+    """One row of a batch scrape — the tool's per-URL result,
+    carried through whole (see WebsiteDetails), plus the DocuMind
+    document it was indexed as (when the scrape succeeded)."""
+    url: str
+    success: bool
+    status: str  # "done" | "error"
+    error: Optional[str] = None
+    details: Optional[WebsiteDetails] = None
+    doc_id: Optional[str] = None
+    indexed: bool = False
+    timingsMs: Optional[int] = None
+    startTime: Optional[str] = None
+    endTime: Optional[str] = None
+
+
+class ScraperBatchRequest(BaseModel):
+    urls: List[str] = Field(..., description="Website URLs to scrape, one per line in the UI")
+    workerCount: Optional[int] = Field(None, description="Concurrent workers (1-16, like the tool's UI; default 4)")
+
+
+class ScraperBatchStartResponse(BaseModel):
+    batch_id: str
+    status: str
+    total: int
+    workers: int
+    message: str
+
+
+class ScraperBatchDomainStat(BaseModel):
+    domain: str
+    count: int = 0
+    success: int = 0
+    failed: int = 0
+    successRate: int = 0
+    avgTime: int = 0
+
+
+class ScraperBatchStatus(BaseModel):
+    """Poll view of a batch scrape — mirrors the tool's own
+    /status shape (total/completed/elapsed/avg/remaining, workers,
+    success rate, emails/phones found, per-domain stats) plus the
+    per-site results. A batch id IS a run id, so the same id
+    reopens the saved run in History afterwards."""
+    batch_id: str
+    status: str  # queued | running | done | error
+    total: int = 0
+    completed: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    workers: int = 0
+    successRate: int = 0
+    elapsedSeconds: int = 0
+    avgSecondsPerUrl: int = 0
+    estimatedSecondsRemaining: int = 0
+    emailsFound: int = 0
+    phonesFound: int = 0
+    domainStats: List[ScraperBatchDomainStat] = Field(default_factory=list)
+    results: List[ScraperSiteResult] = Field(default_factory=list)
+    error: Optional[str] = None
+    startedAt: Optional[str] = None
+    endedAt: Optional[str] = None
 
 
 class WebsiteScrapeRequest(BaseModel):

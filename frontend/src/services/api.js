@@ -503,6 +503,75 @@ export async function streamSessionMessage(sessionId, message, docId, callbacks 
 }
 
 /**
+ * Batch website scraping (Scraper Agents section): paste many
+ * URLs, scrape them all in one go — the tool's /start-scrape flow.
+ * POST returns 202 + batch_id; poll fetchScraperBatch until done.
+ */
+export async function startScraperBatch(urls, workerCount) {
+  const res = await fetch(`${API_BASE}/scraper/batch`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ urls, workerCount: workerCount ?? null }),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Batch scrape failed to start");
+  }
+  return await res.json();
+}
+
+export async function fetchScraperBatch(batchId) {
+  const res = await fetch(`${API_BASE}/scraper/batch/${batchId}`, {
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Batch not found");
+  }
+  return await res.json();
+}
+
+/**
+ * Download a finished batch's results as JSON, CSV or Excel.
+ * Returns { blob, filename } — the caller triggers the download.
+ */
+export async function downloadScraperBatch(batchId, format) {
+  const res = await fetch(
+    `${API_BASE}/scraper/batch/${batchId}/export?format=${encodeURIComponent(format)}`,
+    { headers: getAuthHeaders() }
+  );
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || "Export failed");
+  }
+  const header = res.headers.get("Content-Disposition") || "";
+  const match = header.match(/filename="([^"]+)"/);
+  const ext = format === "excel" ? "xlsx" : format;
+  return { blob: await res.blob(), filename: match ? match[1] : `scrape-results.${ext}` };
+}
+
+/**
+ * The scraper service's machine info (CPUs, memory) — the panel
+ * sizes the worker-count input from it, like the tool's own UI.
+ * Returns null when the service is unreachable.
+ */
+export async function fetchScraperSystemInfo() {
+  try {
+    const res = await fetch(`${API_BASE}/scraper/system-info`, {
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (err) {
+    console.warn("fetchScraperSystemInfo error:", err);
+    return null;
+  }
+}
+
+/**
  * Website scraper (Add from URL): send a public website URL to the
  * backend, which asks Saad's scraper service (Node + Puppeteer) for
  * the site's name, description, emails and phones, then indexes the

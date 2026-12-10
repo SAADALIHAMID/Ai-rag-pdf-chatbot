@@ -23,11 +23,20 @@ from app.jobs import (
     start_background,
     stream_research_events,
 )
-from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse, WebsiteScrapeRequest, WebsiteScrapeResponse
+from app.schemas import UploadResponse, QueryRequest, QueryResponse, DocumentChunk, DocumentInfo, SummaryRequest, SummaryResponse, ResearchRequest, ResearchReport, AgentChatRequest, AgentChatResponse, CvMatchRequest, ChatMessageRequest, ChatSessionCreateRequest, ChatSessionDetailResponse, ChatSessionResponse, AgentRunResponse, AgentRunDetailResponse, JobResponse, WebsiteScrapeRequest, WebsiteScrapeResponse, ScraperBatchRequest, ScraperBatchStartResponse, ScraperBatchStatus
+from app.scraper_batch import (
+    BATCH_MAX_URLS,
+    batch_to_csv,
+    batch_to_excel,
+    batch_to_json,
+    get_batch_state,
+    start_scraper_batch,
+)
 from app.scraper_client import (
     ScraperNotConfiguredError,
     ScraperServiceError,
     WebsiteScrapeError,
+    get_system_info_on_service,
     scrape_website,
     validate_url,
 )
@@ -472,6 +481,103 @@ async def scrape_website_document(
         url=url,
         details=details,
     )
+
+
+@app.post("/api/scraper/batch", response_model=ScraperBatchStartResponse, status_code=202)
+async def start_batch_scrape(request: ScraperBatchRequest):
+    """Batch website scraping (Scraper Agents section): paste many
+    URLs, scrape them all in one go — the tool's /start-scrape flow.
+
+    Returns 202 + batch_id immediately; poll
+    GET /api/scraper/batch/{batch_id} for live progress and the
+    per-site results. A URL that fails validation becomes a failed
+    row instead of killing the batch; a second batch while one
+    runs answers 409.
+    """
+    if not (settings.SCRAPER_SERVICE_URL or "").strip():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "The website scraper service is not connected yet. "
+                "Set SCRAPER_SERVICE_URL on the backend to the scraper "
+                "service's URL."
+            ),
+        )
+    try:
+        return start_scraper_batch(request.urls, request.workerCount)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.get("/api/scraper/batch/{batch_id}", response_model=ScraperBatchStatus)
+async def get_batch_scrape(batch_id: str):
+    """Poll a batch scrape: live status, progress, statistics and
+    the per-site results (partial rows appear while it runs)."""
+    state = get_batch_state(batch_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail=f"No batch {batch_id}.")
+    return state
+
+
+@app.get("/api/scraper/batch/{batch_id}/export")
+async def export_batch_scrape(batch_id: str, format: str = "json"):
+    """Download a finished batch's results as JSON, CSV or Excel —
+    the same columns as the tool's own export (url, domain, title,
+    metaDescription, personalNumber, primaryEmail, primaryPhone,
+    address, businessHours, social links, allEmails, allPhones,
+    allPersonNames, success, error, processingTime)."""
+    fmt = (format or "").lower()
+    if fmt not in ("json", "csv", "excel", "xlsx"):
+        raise HTTPException(
+            status_code=400, detail="format must be json, csv or excel."
+        )
+    state = get_batch_state(batch_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail=f"No batch {batch_id}.")
+    if state.get("status") not in ("done", "error"):
+        raise HTTPException(
+            status_code=409, detail="The batch is still running — please wait for it to finish."
+        )
+    results = state.get("results") or []
+    short = batch_id.replace("run_", "")[:8]
+    if fmt == "json":
+        return Response(
+            content=batch_to_json(results),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="scrape-results-{short}.json"'
+            },
+        )
+    if fmt == "csv":
+        return Response(
+            content=batch_to_csv(results),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="scrape-results-{short}.csv"'
+            },
+        )
+    return Response(
+        content=batch_to_excel(results),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="scrape-results-{short}.xlsx"'
+        },
+    )
+
+
+@app.get("/api/scraper/system-info")
+async def get_scraper_system_info():
+    """The scraper service's machine info (CPUs, memory) — the
+    Scraper panel sizes the worker-count input from it, like the
+    tool's own UI does. 503 when the service is not connected."""
+    try:
+        return await get_system_info_on_service()
+    except ScraperNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ScraperServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 @app.post("/api/documents/{doc_id}/summary", response_model=SummaryResponse)
 async def create_document_summary(doc_id: str, request: SummaryRequest = SummaryRequest()):
