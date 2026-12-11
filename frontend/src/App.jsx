@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { X } from 'lucide-react';
 import Header from './components/Header';
 import FileUploader from './components/FileUploader';
 import ResearchPanel from './components/ResearchPanel';
@@ -159,10 +160,27 @@ export default function App() {
         onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
       />
 
-      {/* Main Full-Viewport Workstation Area */}
-      <div className="flex-1 flex overflow-hidden p-2 sm:p-4 gap-2 sm:gap-3.5 relative z-10">
+      {/* Main Full-Viewport Workstation Area.
+          Stacking (bug 11 Dec 2026, Saad's phone screenshot): this
+          container is relative + z-index, so it forms a stacking
+          context — the mobile slide-over (z-40) and backdrop (z-30)
+          inside it can never paint above the Header (relative z-30,
+          a root-level sibling). The header covered the top ~56px of
+          the open slide-over, hiding the whole first tab row
+          (Documents / Research / CV Analyzer), and stayed undimmed.
+          Fix: while the sidebar is open on phones, raise THIS
+          container above the header (max-lg:z-40). Safe because the
+          chat area sits geometrically below the header and never
+          overlaps it; the root-level citation drawer, summary panel
+          and task toasts are z-50, so they still paint above. When
+          the sidebar is closed the original z-10 stacking is kept,
+          so desktop and the closed mobile state are unchanged. */}
+      <div className={`flex-1 flex overflow-hidden p-2 sm:p-4 gap-2 sm:gap-3.5 relative z-10 ${isSidebarOpen ? 'max-lg:z-40' : ''}`}>
 
-        {/* Mobile sidebar backdrop — closes the overlay panel */}
+        {/* Mobile sidebar backdrop — closes the overlay panel.
+            Paints above the header too (see stacking note above), so
+            the whole screen dims and tapping anywhere outside the
+            panel — header included — closes it. */}
         {isSidebarOpen && (
           <button
             type="button"
@@ -182,10 +200,29 @@ export default function App() {
           aria-label="Documents panel"
           className={`transition-all duration-300 ease-in-out flex flex-col gap-3.5 min-h-0 ${
             isSidebarOpen
-              ? 'w-80 lg:w-[350px] shrink-0 max-lg:fixed max-lg:top-0 max-lg:h-dvh max-lg:left-0 max-lg:z-40 max-lg:w-[86vw] max-lg:max-w-[340px] max-lg:bg-slate-50 max-lg:p-3 max-lg:shadow-2xl'
+              ? 'w-80 lg:w-[350px] shrink-0 max-lg:fixed max-lg:top-0 max-lg:h-dvh max-lg:left-0 max-lg:z-40 max-lg:w-[86vw] max-lg:max-w-[340px] max-lg:bg-slate-50 max-lg:p-3 max-lg:pt-[max(0.75rem,env(safe-area-inset-top,0px))] max-lg:shadow-2xl'
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
+          {/* Mobile-only close row. Once the slide-over paints above
+              the header, the header's X is under the dimmed backdrop,
+              so the panel needs its own explicit close button. Hidden
+              on desktop, where the sidebar is an inline column and the
+              header toggle stays reachable. */}
+          <div className="lg:hidden flex items-center justify-between shrink-0 -mb-1">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Menu
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen(false)}
+              aria-label="Close menu"
+              className="btn-icon border border-slate-200 bg-white shadow-sm"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
           {/* Sidebar tab switcher: Documents | Research | CV Analyzer | Scraper | Chats | History
               — each tab has its own accent gradient when active.
               Two rows of three: six text tabs in one flex row cannot

@@ -244,9 +244,15 @@ export default function ScraperPanel({ onSelectDoc }) {
           questions about.
         </p>
 
-        {/* Sub-tabs — the tool's four portions, restyled */}
+        {/* Sub-tabs — the tool's four portions, restyled.
+            2x2 grid, not one flex row: four labels ("Scrape URLs",
+            "View Results", "Raw JSON", "Statistics") cannot fit the
+            ~285px inner width of the mobile slide-over (or the 350px
+            desktop sidebar) on one line — they truncated to
+            "Scrape U…" / "View Res…" on Saad's phone (11 Dec 2026).
+            Two columns give each label ~140px, fully readable. */}
         <div
-          className="flex rounded-xl bg-rose-50/80 border border-rose-200/60 p-1 mt-3"
+          className="grid grid-cols-2 gap-1 rounded-xl bg-rose-50/80 border border-rose-200/60 p-1 mt-3"
           role="tablist"
           aria-label="Scraper sections"
         >
@@ -262,7 +268,7 @@ export default function ScraperPanel({ onSelectDoc }) {
               role="tab"
               aria-selected={subTab === tab.id}
               onClick={() => setSubTab(tab.id)}
-              className={`min-w-0 flex-1 px-1 py-2 rounded-lg text-[11px] font-semibold whitespace-nowrap truncate transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 ${
+              className={`min-w-0 px-1 py-2 rounded-lg text-[11px] font-semibold whitespace-nowrap truncate transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 ${
                 subTab === tab.id
                   ? 'bg-gradient-to-r from-rose-500 to-red-500 text-white shadow-md shadow-rose-200'
                   : 'text-slate-500 hover:text-slate-800 hover:bg-white/70'
