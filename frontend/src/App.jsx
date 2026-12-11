@@ -138,7 +138,12 @@ export default function App() {
 
   return (
     <TasksProvider navigateTab={setSidebarTab}>
-    <div className="h-screen w-screen app-shell text-slate-900 flex flex-col overflow-hidden relative font-sans bg-grid-pattern selection:bg-indigo-500 selection:text-white">
+    {/* Height comes from .app-shell in index.css (100vh fallback,
+        100dvh where supported) — h-screen/100vh cut the chat input
+        off behind the mobile browser chrome. w-full, not w-screen:
+        100vw includes the scrollbar width on mobile and shifted the
+        whole layout right. */}
+    <div className="w-full app-shell text-slate-900 flex flex-col overflow-hidden relative font-sans bg-grid-pattern selection:bg-indigo-500 selection:text-white">
       
       {/* Ambient Top Glow Atmosphere */}
       <div className="ambient-glow" />
@@ -155,7 +160,7 @@ export default function App() {
       />
 
       {/* Main Full-Viewport Workstation Area */}
-      <div className="flex-1 flex overflow-hidden p-3 sm:p-4 gap-3.5 relative z-10">
+      <div className="flex-1 flex overflow-hidden p-2 sm:p-4 gap-2 sm:gap-3.5 relative z-10">
 
         {/* Mobile sidebar backdrop — closes the overlay panel */}
         {isSidebarOpen && (
@@ -169,12 +174,15 @@ export default function App() {
 
         {/* Left Column: Document Ingestion, State & Vector Store Indexes.
             Desktop: inline column that collapses to zero width.
-            Mobile: slide-over panel above the chat (chat stays usable). */}
+            Mobile: slide-over panel above the chat (chat stays usable).
+            The slide-over is 100dvh tall, anchored at the top — inset-y-0
+            (100vh) ran under the mobile browser chrome, so the sidebar
+            footer sat below the visible area. */}
         <aside
           aria-label="Documents panel"
           className={`transition-all duration-300 ease-in-out flex flex-col gap-3.5 min-h-0 ${
             isSidebarOpen
-              ? 'w-80 lg:w-[350px] shrink-0 max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-40 max-lg:w-[86vw] max-lg:max-w-[340px] max-lg:bg-slate-50 max-lg:p-3 max-lg:shadow-2xl'
+              ? 'w-80 lg:w-[350px] shrink-0 max-lg:fixed max-lg:top-0 max-lg:h-dvh max-lg:left-0 max-lg:z-40 max-lg:w-[86vw] max-lg:max-w-[340px] max-lg:bg-slate-50 max-lg:p-3 max-lg:shadow-2xl'
               : 'w-0 -ml-4 opacity-0 pointer-events-none max-lg:hidden'
           }`}
         >
@@ -220,8 +228,12 @@ export default function App() {
               fixed (shrink-0); this area scrolls by wheel, touch and
               drag on desktop and in the mobile slide-over. Panels that
               already scroll internally (Scraper, History) keep their
-              own scroller inside this one — no content is clipped. */}
-          <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
+              own scroller inside this one — no content is clipped.
+              Bottom padding (56px + iPhone safe area) is scrollable
+              space, so the last content — e.g. the Documents footer —
+              can scroll up clear of the floating Tasks button, which
+              sits fixed over the sidebar's bottom-left corner. */}
+          <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 pb-[calc(3.5rem_+_env(safe-area-inset-bottom,0px))]">
           {sidebarTab === 'research' ? (
             <ResearchPanel />
           ) : sidebarTab === 'cv' ? (
@@ -283,9 +295,16 @@ export default function App() {
 
       {/* Global task center: completion toasts + floating task list.
           Mounted once at app level so a toast can fire while the user
-          is on any tab — this is the "reports back when done" part. */}
+          is on any tab — this is the "reports back when done" part.
+          On phones the floating Tasks button is hidden while the
+          sidebar slide-over is open: the button sits fixed at the
+          bottom-left, i.e. on top of the slide-over, covering the
+          sidebar footer and the last History entry. The user closes
+          the panel to reach Tasks again. */}
       <TaskToasts />
-      <TaskCenterButton />
+      <div className={isSidebarOpen ? 'max-lg:hidden' : ''}>
+        <TaskCenterButton />
+      </div>
     </div>
     </TasksProvider>
   );
