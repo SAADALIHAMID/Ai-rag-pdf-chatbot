@@ -105,10 +105,10 @@ export default function Header({
             onChange={(e) => onSelectDoc(e.target.value)}
             disabled={documentsLoading}
             aria-label="Select active document"
-            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 shadow-sm transition-all focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[104px] min-[400px]:max-w-[120px] sm:max-w-[260px] truncate"
+            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 shadow-sm transition-all focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[180px] min-[400px]:max-w-[200px] sm:max-w-[260px] truncate"
           >
             {documentsLoading ? (
-              <option value="">Loading documents…</option>
+              <option value="">Loading…</option>
             ) : documents && documents.length > 0 ? (
               documents.map((doc) => (
                 <option key={doc.doc_id} value={doc.doc_id}>
@@ -116,7 +116,7 @@ export default function Header({
                 </option>
               ))
             ) : (
-              <option value="">No documents loaded</option>
+              <option value="">No documents</option>
             )}
           </select>
           <BookOpen className="w-3.5 h-3.5 text-indigo-600 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
