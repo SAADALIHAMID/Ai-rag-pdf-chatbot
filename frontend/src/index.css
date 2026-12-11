@@ -12,6 +12,10 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    /* Stop mobile browsers inflating text on their own — it breaks
+       the measured layout on small screens. */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
     background-color: #f8fafc;
     color: #0f172a;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -25,8 +29,15 @@
 }
 
 /* Soft pastel page wash — indigo, fuchsia and amber tints, still light
-   enough for dark slate text everywhere. Applied to the app root. */
+   enough for dark slate text everywhere. Applied to the app root.
+   Height is 100dvh (dynamic viewport): on phones 100vh includes the
+   area hidden behind the browser chrome, so the bottom of the app
+   (the chat input bar) was cut off with no way to scroll to it —
+   the shell has overflow hidden. 100vh stays as the fallback for
+   browsers without dvh support. */
 .app-shell {
+  height: 100vh;
+  height: 100dvh;
   background:
     radial-gradient(900px 480px at 12% -10%, rgba(99, 102, 241, 0.14) 0%, transparent 60%),
     radial-gradient(800px 420px at 95% 0%, rgba(217, 70, 239, 0.10) 0%, transparent 55%),
@@ -276,3 +287,23 @@
 
 /* Mobile tap feedback + tap-target floor for icon buttons. */
 button { -webkit-tap-highlight-color: transparent; }
+
+/* ============================================================
+   Mobile layout (phones, < 768px).
+   - iOS Safari zooms the whole page when a text input, select or
+     textarea has a font-size below 16px — the layout jumps and the
+     user has to pinch back out. 16px on small screens stops that.
+   - Safe-area bottom padding is added to the sidebar scroll area
+     in App.jsx (pb with env(safe-area-inset-bottom)) so the footer
+     clears the iPhone home indicator.
+   ============================================================ */
+@media (max-width: 767px) {
+  input[type="text"],
+  input[type="search"],
+  input[type="email"],
+  input[type="url"],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}

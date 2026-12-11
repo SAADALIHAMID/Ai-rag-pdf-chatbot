@@ -6,6 +6,8 @@ import {
   PanelLeftClose,
   PanelLeft,
   Github,
+  Menu,
+  X,
 } from 'lucide-react';
 
 export default function Header({
@@ -27,8 +29,11 @@ export default function Header({
         ? 'bg-emerald-500'
         : 'bg-rose-500';
 
+  // Header uses min-h, not a fixed h-14, and the row may wrap: on a
+  // 320px phone it must grow to a second row rather than clip the
+  // document selector off the right edge.
   return (
-    <header className="header-gradient h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-3 sm:px-6 flex items-center justify-between select-none relative z-30 shadow-sm">
+    <header className="header-gradient min-h-14 border-b border-slate-200/80 bg-white/90 backdrop-blur-md px-3 sm:px-6 py-1 flex flex-wrap items-center justify-between gap-x-2 select-none relative z-30 shadow-sm">
       
       {/* Left: Brand & Sidebar Toggle */}
       <div className="flex items-center space-x-2 sm:space-x-3.5 min-w-0">
@@ -39,7 +44,15 @@ export default function Header({
           aria-expanded={isSidebarOpen}
           className="btn-icon border border-transparent hover:border-slate-200"
         >
-          {isSidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeft className="w-4 h-4" />}
+          {/* Phones get a real hamburger (menu / close); desktop keeps
+              the panel icon. The old panel-only icon was not recognised
+              as a menu on mobile. */}
+          <span className="lg:hidden">
+            {isSidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </span>
+          <span className="hidden lg:block">
+            {isSidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeft className="w-4 h-4" />}
+          </span>
         </button>
 
         <div className="flex items-center space-x-2.5 min-w-0">
@@ -49,7 +62,9 @@ export default function Header({
 
           <div className="min-w-0">
             <div className="flex items-center space-x-2 min-w-0">
-              <span className="font-extrabold text-[13px] sm:text-sm tracking-tight text-slate-900 truncate">
+              {/* Wordmark hidden below 400px: logo mark + document
+                  selector alone already fill a 320–390px row. */}
+              <span className="hidden min-[400px]:inline font-extrabold text-[13px] sm:text-sm tracking-tight text-slate-900 truncate">
                 DocuMind<span className="text-gradient">.ai</span>
               </span>
               <span className="hidden md:inline-flex shrink-0 text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white border border-transparent shadow-sm shadow-indigo-200">
@@ -90,7 +105,7 @@ export default function Header({
             onChange={(e) => onSelectDoc(e.target.value)}
             disabled={documentsLoading}
             aria-label="Select active document"
-            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 shadow-sm transition-all focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[120px] sm:max-w-[260px] truncate"
+            className="appearance-none bg-slate-50 hover:bg-slate-100/80 border border-slate-200/90 text-slate-800 text-xs font-semibold rounded-xl pl-8 pr-8 py-2 shadow-sm transition-all focus:border-indigo-400 focus:outline-none focus:ring-4 focus:ring-indigo-500/10 cursor-pointer disabled:cursor-wait disabled:opacity-60 max-w-[104px] min-[400px]:max-w-[120px] sm:max-w-[260px] truncate"
           >
             {documentsLoading ? (
               <option value="">Loading documents…</option>

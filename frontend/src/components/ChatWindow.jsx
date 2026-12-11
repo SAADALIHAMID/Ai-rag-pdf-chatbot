@@ -482,11 +482,17 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
   return (
     <div className="h-full flex flex-col bg-white">
       
-      {/* 1. Context Status Sub-Header */}
-      <div className="h-11 px-4 sm:px-6 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-indigo-50 via-violet-50 to-fuchsia-50 text-xs shrink-0 select-none">
-        <div className="flex items-center space-x-2 text-slate-600 truncate pr-2">
+      {/* 1. Context Status Sub-Header — min-h, not fixed h-11, so it
+          can grow instead of clipping. The left side needs min-w-0:
+          without it a flex item cannot shrink below its content, so
+          on a 390px phone the "Active Knowledge Context:" label
+          pushed the Agent/Summary/Voice/Clear buttons off the right
+          edge (main card clips overflow). The label text is hidden
+          below sm; the document name still shows, truncated. */}
+      <div className="min-h-11 px-4 sm:px-6 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-indigo-50 via-violet-50 to-fuchsia-50 text-xs shrink-0 select-none">
+        <div className="flex items-center space-x-2 text-slate-600 truncate pr-2 min-w-0">
           <BookOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-          <span className="text-slate-500 font-medium">Active Knowledge Context:</span>
+          <span className="text-slate-500 font-medium hidden sm:inline shrink-0">Active Knowledge Context:</span>
           <span className="font-bold text-slate-800 truncate">
             {activeDocName}
           </span>
@@ -635,7 +641,7 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
       </div>
 
       {/* 3. Floating Modern Input Bar */}
-      <div className="p-4 border-t border-slate-100 bg-white shrink-0">
+      <div className="p-3 sm:p-4 border-t border-slate-100 bg-white shrink-0">
         <div className="max-w-4xl mx-auto">
           <div className={`relative flex items-center bg-slate-50 border rounded-2xl transition-all duration-200 ${
             isListening
@@ -691,7 +697,9 @@ export default function ChatWindow({ activeDoc, onOpenCitations, activeDocName, 
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-slate-500 mt-2 px-1">
-            <span>Press <kbd className="ui-kbd">Enter ↵</kbd> to query</span>
+            {/* Phones have no Enter key — hide that hint below sm so
+                the row never crowds the citations badge. */}
+            <span className="hidden sm:inline">Press <kbd className="ui-kbd">Enter ↵</kbd> to query</span>
             <span className="font-mono text-[10px] text-emerald-600 font-semibold flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               Verified Citations Enabled
