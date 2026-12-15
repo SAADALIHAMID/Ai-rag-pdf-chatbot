@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # LLM Settings (Groq)
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
+    # Fast model for normal/general questions — instant answers, no
+    # reasoning-model thinking delay (Saad, 15 Dec 2026).
+    GROQ_FAST_MODEL: str = "llama-3.1-8b-instant"
     
     # Hugging Face Configuration
     HF_TOKEN: str = ""

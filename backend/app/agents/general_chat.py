@@ -150,7 +150,7 @@ def answer_general_chat(
 ) -> str:
     """Non-streaming general-chat answer (used by the graph node)."""
     messages = build_messages(question, history, search_results)
-    return llm_client.complete(messages, max_tokens=2048, temperature=0.7)
+    return llm_client.complete(messages, max_tokens=1024, temperature=0.7, model=settings.GROQ_FAST_MODEL)
 
 
 def run_general_chat(
@@ -192,6 +192,6 @@ async def stream_general_chat(
             web_results = []
     messages = build_messages(question, history, web_results or None)
     async for token in llm_client.stream_complete(
-        messages, max_tokens=2048, temperature=0.7
+        messages, max_tokens=1024, temperature=0.7, model=settings.GROQ_FAST_MODEL
     ):
         yield token
