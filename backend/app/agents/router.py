@@ -337,6 +337,27 @@ def _classify(
     if _is_scrape_command(question):
         return {"intent": "scrape"}
     doc_names = _attached_doc_names(doc_ids)
+    # Fast path (Saad, 15 Dec 2026): a normal question with no document
+    # attached goes straight to general chat — no LLM classification
+    # call first. The classify call was pure delay: normal questions
+    # get an instant Groq answer. Only clear non-general signals
+    # (compare / summary / explicit web request) skip the fast path,
+    # and a greeting or meta question is general chat even with a
+    # document open.
+    text = (question or "").lower()
+    if _is_greeting(question) or _is_meta_question(question):
+        return {"intent": "general_chat"}
+    if not doc_names and not (
+        "compar" in text
+        or " vs " in text
+        or "versus" in text
+        or "difference between" in text
+        or "summar" in text
+        or "tldr" in text
+        or "key points" in text
+        or _explicit_web_request(question)
+    ):
+        return {"intent": "general_chat"}
     system_prompt = ROUTER_SYSTEM_PROMPT
     if doc_names:
         system_prompt += _DOC_CONTEXT_SUFFIX.format(names=", ".join(doc_names))
