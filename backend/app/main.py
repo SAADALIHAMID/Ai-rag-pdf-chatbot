@@ -324,22 +324,25 @@ async def query_document(request: QueryRequest):
     _first_words = re.findall(r"[a-z]+", clean_q)
     is_greeting = (bool(_first_words) and _first_words[0] in GREETING_WORDS) or clean_q in GREETING_PHRASES
     has_docs = bool(vector_store.get_all_documents())
+    start_time = time.time()
 
     if is_greeting or not has_docs:
-        greeting_text = (
-            "Hello! I am DocuMind AI, your verified enterprise document assistant. "
-            "Please upload a PDF, TXT, or Markdown document on the left panel to begin asking questions, "
-            "and I will analyze its facts with zero hallucination!"
-            if not has_docs else
-            "Hello! I am ready to answer any questions strictly based on your uploaded document. How can I help you today?"
-        )
-        async def sse_greeting():
-            yield {"event": "sources", "data": json.dumps({"sources": [], "retrieval_time": 0.0})}
-            yield {"event": "token", "data": json.dumps({"token": greeting_text})}
-            yield {"event": "done", "data": json.dumps({"total_time": 0.05})}
-        return EventSourceResponse(sse_greeting())
+        # Normal question with no document open: answer it directly
+        # with the fast model instead of a canned "upload a PDF"
+        # message (Saad, 15 Dec 2026 — "who is pm of pakistan" got
+        # the upload greeting, not an answer).
+        from app.agents.general_chat import stream_general_chat
 
-    start_time = time.time()
+        async def sse_general():
+            yield {"event": "sources", "data": json.dumps({"sources": [], "retrieval_time": 0.0})}
+            try:
+                async for token in stream_general_chat(query_text):
+                    yield {"event": "token", "data": json.dumps({"token": token})}
+            except Exception as e:
+                logger.error(f"General chat stream failed: {e}", exc_info=True)
+                yield {"event": "token", "data": json.dumps({"token": f"\n\n[Error generating answer: {str(e)}]"})}
+            yield {"event": "done", "data": json.dumps({"total_time": round(time.time() - start_time, 3)})}
+        return EventSourceResponse(sse_general())
 
     async def sse_chat_generator():
         try:
