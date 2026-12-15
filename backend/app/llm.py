@@ -207,7 +207,7 @@ class GroqLLMClient:
             except Exception as e:
                 # Fast model not on this Groq account (404 model_not_found):
                 # fall back to the main model instead of erroring the chat.
-                if use_model != settings.GROQ_MODEL and "model" in str(e).lower():
+                if use_model != settings.GROQ_MODEL:
                     logger.warning("Model %s unavailable (%s); falling back to %s",
                                    use_model, e, settings.GROQ_MODEL)
                     use_model = settings.GROQ_MODEL
@@ -265,7 +265,7 @@ class GroqLLMClient:
                         )
                     )
                 except Exception as e:
-                    if use_model == settings.GROQ_MODEL or "model" not in str(e).lower():
+                    if use_model == settings.GROQ_MODEL:
                         raise
                     logger.warning("Model %s unavailable (%s); falling back to %s",
                                    use_model, e, settings.GROQ_MODEL)
