@@ -84,12 +84,47 @@ def build_messages(
     return messages
 
 
-def needs_web_search(question: str) -> bool:
-    """Ask the LLM whether this question needs fresh web information.
+# Fresh-information signals — decided by keywords, not an LLM call
+# (Saad, 15 Dec 2026: normal questions must answer instantly; the
+# extra "should I search?" LLM call was pure delay).
+_FRESH_PATTERNS = (
+    "latest",
+    "today",
+    "tonight",
+    "yesterday",
+    "news",
+    "weather",
+    "price of",
+    "current price",
+    "score",
+    "who won",
+    "release date",
+    "just released",
+    "breaking",
+    "stock",
+    "exchange rate",
+    "dollar rate",
+    "gold rate",
+    "petrol price",
+    "aaj ka",
+    "aaj ki",
+    "abhi ka",
+    "taza",
+)
 
-    A tiny JSON-only call (~60 tokens). Any failure means "no search"
-    — a general answer is better than a crashed chat.
+
+def needs_web_search(question: str) -> bool:
+    """Decide by keywords whether this question needs fresh web info.
+
+    No LLM call: normal questions answer instantly from the model;
+    only clear fresh-information signals trigger a web search.
     """
+    text = (question or "").lower()
+    return any(pattern in text for pattern in _FRESH_PATTERNS)
+
+
+def _needs_web_search_llm(question: str) -> bool:
+    """Old LLM decision, kept for reference; not used in the hot path."""
     try:
         raw = llm_client.complete(
             messages=[
