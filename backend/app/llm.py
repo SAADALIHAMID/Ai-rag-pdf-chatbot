@@ -192,16 +192,27 @@ class GroqLLMClient:
                 "GROQ_API_KEY is not configured. Add it to the .env file."
             )
         budget = max_tokens
-        for _attempt in range(2):
-            chat_completion = _call_with_rate_limit_retry(
-                lambda: client.chat.completions.create(
-                    messages=messages,
-                    model=model or settings.GROQ_MODEL,
-                    temperature=temperature,
-                    max_tokens=budget,
-                    stream=False,
+        use_model = model or settings.GROQ_MODEL
+        for _attempt in range(3):
+            try:
+                chat_completion = _call_with_rate_limit_retry(
+                    lambda: client.chat.completions.create(
+                        messages=messages,
+                        model=use_model,
+                        temperature=temperature,
+                        max_tokens=budget,
+                        stream=False,
+                    )
                 )
-            )
+            except Exception as e:
+                # Fast model not on this Groq account (404 model_not_found):
+                # fall back to the main model instead of erroring the chat.
+                if use_model != settings.GROQ_MODEL and "model" in str(e).lower():
+                    logger.warning("Model %s unavailable (%s); falling back to %s",
+                                   use_model, e, settings.GROQ_MODEL)
+                    use_model = settings.GROQ_MODEL
+                    continue
+                raise
             choice = chat_completion.choices[0]
             content = (choice.message.content or "").strip()
             if content:
@@ -241,16 +252,32 @@ class GroqLLMClient:
         chunk_queue: "queue.Queue[Any]" = queue.Queue()
 
         def _worker():
+            use_model = model or settings.GROQ_MODEL
             try:
-                stream = _call_with_rate_limit_retry(
-                    lambda: client.chat.completions.create(
-                        messages=messages,
-                        model=model or settings.GROQ_MODEL,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        stream=True,
+                try:
+                    stream = _call_with_rate_limit_retry(
+                        lambda: client.chat.completions.create(
+                            messages=messages,
+                            model=use_model,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            stream=True,
+                        )
                     )
-                )
+                except Exception as e:
+                    if use_model == settings.GROQ_MODEL or "model" not in str(e).lower():
+                        raise
+                    logger.warning("Model %s unavailable (%s); falling back to %s",
+                                   use_model, e, settings.GROQ_MODEL)
+                    stream = _call_with_rate_limit_retry(
+                        lambda: client.chat.completions.create(
+                            messages=messages,
+                            model=settings.GROQ_MODEL,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            stream=True,
+                        )
+                    )
                 for chunk in stream:
                     content = chunk.choices[0].delta.content
                     if content:
