@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     # Fast model for normal/general questions — instant answers, no
     # reasoning-model thinking delay (Saad, 15 Dec 2026).
-    GROQ_FAST_MODEL: str = "openai/gpt-oss-20b"
+    GROQ_FAST_MODEL: str = "qwen/qwen3.8-27b"
     
     # Hugging Face Configuration
     HF_TOKEN: str = ""
