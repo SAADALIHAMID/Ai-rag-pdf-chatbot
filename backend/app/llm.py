@@ -173,6 +173,7 @@ class GroqLLMClient:
         messages: List[Dict[str, str]],
         max_tokens: int = 1024,
         temperature: float = 0.1,
+        model: Optional[str] = None,
     ) -> str:
         """
         Single non-streaming completion via the configured Groq model.
@@ -195,7 +196,7 @@ class GroqLLMClient:
             chat_completion = _call_with_rate_limit_retry(
                 lambda: client.chat.completions.create(
                     messages=messages,
-                    model=settings.GROQ_MODEL,
+                    model=model or settings.GROQ_MODEL,
                     temperature=temperature,
                     max_tokens=budget,
                     stream=False,
@@ -222,6 +223,7 @@ class GroqLLMClient:
         messages: List[Dict[str, str]],
         max_tokens: int = 2048,
         temperature: float = 0.7,
+        model: Optional[str] = None,
     ) -> AsyncGenerator[str, None]:
         """Stream a completion token-by-token (general chat).
 
@@ -243,7 +245,7 @@ class GroqLLMClient:
                 stream = _call_with_rate_limit_retry(
                     lambda: client.chat.completions.create(
                         messages=messages,
-                        model=settings.GROQ_MODEL,
+                        model=model or settings.GROQ_MODEL,
                         temperature=temperature,
                         max_tokens=max_tokens,
                         stream=True,
