@@ -58,10 +58,24 @@ class LocalEmbeddingEngine:
             gc.collect()
         return all_embeddings
 
+    _query_cache: dict = {}
+
     def embed_query(self, query: str) -> List[float]:
-        """Vectorize user search query with ONNX Runtime."""
+        """Vectorize user search query with ONNX Runtime.
+
+        Cached (bounded): repeat questions in a demo/interview must
+        not pay the ONNX embedding cost again on Render Free CPU.
+        """
+        key = (query or "").strip().lower()
+        cached = self._query_cache.get(key)
+        if cached is not None:
+            return cached
         emb = self.model([query])[0]
-        return list(map(float, emb))
+        result = list(map(float, emb))
+        if len(self._query_cache) >= 128:
+            self._query_cache.clear()
+        self._query_cache[key] = result
+        return result
 
 # Global singleton
 embedding_engine = LocalEmbeddingEngine()

@@ -175,6 +175,39 @@ def _explicit_web_request(question: str) -> bool:
     return any(pattern in text for pattern in _EXPLICIT_WEB_PATTERNS)
 
 
+def is_general_concept_question(
+    question: str, doc_names: Optional[List[str]] = None
+) -> bool:
+    """'What is LangChain?' with a document open is a general
+    question and must get a general answer (Saad's rule: any
+    question answered, document or not) — it used to hit the
+    document guardrail and refuse. Narrow on purpose: only
+    what-is/who-is/explain/define with a short subject that is not
+    named in the attached document's filename and does not refer
+    to the document itself. 'What is the price...' (what-is-the)
+    stays a document question."""
+    text = (question or "").strip().lower().rstrip("?.! ")
+    match = re.match(
+        r"^(?:what is|who is|explain|define)\s+(?!the\b|this\b|that\b)(.+)$",
+        text,
+    )
+    if not match:
+        return False
+    subject = match.group(1).strip()
+    if len(subject.split()) > 4:
+        return False
+    if any(
+        word in subject
+        for word in ("document", "file", "pdf", "uploaded", "company")
+    ):
+        return False
+    names = " ".join(doc_names or []).lower()
+    subject_words = [w for w in re.findall(r"[a-z0-9]+", subject) if len(w) > 2]
+    if subject_words and all(word in names for word in subject_words):
+        return False
+    return True
+
+
 # --- Scrape commands (PR #26) -------------------------------------------
 # "scrap tkxel.com" used to route to qa (the tkxel doc existed) or
 # general chat and spin "Agent is working" forever — the chat had no
@@ -346,6 +379,8 @@ def _classify(
     # document open.
     text = (question or "").lower()
     if _is_greeting(question) or _is_meta_question(question):
+        return {"intent": "general_chat"}
+    if is_general_concept_question(question, doc_names):
         return {"intent": "general_chat"}
     if not doc_names and not (
         "compar" in text

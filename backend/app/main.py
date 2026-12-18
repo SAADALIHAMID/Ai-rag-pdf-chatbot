@@ -43,7 +43,12 @@ from app.scraper_client import (
 )
 from app.answer_cache import get_cached_answer, store_answer
 from app.agents.general_chat import stream_general_chat
-from app.agents.router import _classify, run_agent, run_agent_stream
+from app.agents.router import (
+    _classify,
+    is_general_concept_question,
+    run_agent,
+    run_agent_stream,
+)
 from app.summarizer import (
     generate_summary,
     get_cached_summary,
@@ -323,10 +328,16 @@ async def query_document(request: QueryRequest):
     GREETING_PHRASES = {"kaise ho", "kya haal", "good morning", "good evening", "who are you"}
     _first_words = re.findall(r"[a-z]+", clean_q)
     is_greeting = (bool(_first_words) and _first_words[0] in GREETING_WORDS) or clean_q in GREETING_PHRASES
-    has_docs = bool(vector_store.get_all_documents())
+    all_docs = vector_store.get_all_documents()
+    has_docs = bool(all_docs)
     start_time = time.time()
 
-    if is_greeting or not has_docs:
+    # General concept question ("What is LangChain?") gets a general
+    # answer even with a document open — never the document refusal.
+    doc_names = [d.get("filename", "") for d in all_docs]
+    if is_greeting or not has_docs or is_general_concept_question(
+        query_text, doc_names
+    ):
         # Normal question with no document open: answer it directly
         # with the fast model instead of a canned "upload a PDF"
         # message (Saad, 15 Dec 2026 — "who is pm of pakistan" got
@@ -384,7 +395,8 @@ async def query_document(request: QueryRequest):
             "event": "sources",
             "data": json.dumps({
                 "sources": formatted_sources,
-                "retrieval_time": round(retrieval_latency, 3)
+                "retrieval_time": round(retrieval_latency, 3),
+                "retrieval_breakdown": hybrid_retriever.last_timing,
             })
         }
 

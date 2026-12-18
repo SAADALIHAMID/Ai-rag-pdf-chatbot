@@ -1,5 +1,6 @@
 from typing import List, Dict, Any, Optional
 import re
+import time
 import logging
 from rank_bm25 import BM25Okapi
 from app.config import settings
@@ -24,10 +25,21 @@ def normalize_query(query: str) -> str:
         q = re.sub(pattern, replacement, q, flags=re.IGNORECASE)
     return q
 
+_STOPWORDS = {
+    "what", "which", "when", "where", "who", "whom", "whose", "why",
+    "how", "does", "did", "the", "this", "that", "these", "those",
+    "with", "from", "into", "about", "tell", "give", "show", "list",
+    "please", "document", "file", "pdf", "uploaded", "offer",
+}
+
+
 class HybridRetriever:
     def __init__(self):
         self.bm25_indices: Dict[str, BM25Okapi] = {}
         self.bm25_chunks: Dict[str, List[Dict[str, Any]]] = {}
+        # Last retrieve() timing split, surfaced in the API sources
+        # event so slow retrieval is measurable live, not guessed.
+        self.last_timing: Dict[str, float] = {}
 
     def _tokenize(self, text: str) -> List[str]:
         """
@@ -104,12 +116,44 @@ class HybridRetriever:
         Merges, normalizes, deduplicates into a unified Top 20 candidate pool.
         """
         clean_query = normalize_query(query)
+        started = time.time()
 
-        # 1. Dense Vector Retrieval (Top 10)
-        dense_results = vector_store.dense_search(query=clean_query, n_results=top_dense, doc_id=doc_id)
-
-        # 2. Sparse BM25 Retrieval (Top 10)
+        # 1. Sparse BM25 first (18 Dec 2026 speed fix): measured live
+        # retrieval was ~5s on Render Free, dominated by the ONNX
+        # query embedding. When BM25 already finds chunks containing
+        # most of the question's content words, dense search adds
+        # nothing the reranker needs — skip the embedding entirely.
+        # Semantic questions with weak keyword overlap still run the
+        # full hybrid path below.
         sparse_results = self.sparse_search(query=clean_query, n_results=top_sparse, doc_id=doc_id)
+        sparse_s = time.time() - started
+        content_words = [
+            w for w in re.findall(r"[a-z0-9]+", clean_query.lower())
+            if len(w) > 2 and w not in _STOPWORDS
+        ]
+        if sparse_results and len(content_words) >= 2:
+            top_text = (sparse_results[0].get("text") or "").lower()
+            matched = sum(1 for w in set(content_words) if w in top_text)
+            if matched >= 2 and matched / len(set(content_words)) >= 0.5:
+                self.last_timing = {
+                    "sparse_s": round(sparse_s, 3),
+                    "dense_s": 0.0,
+                    "dense_skipped": 1,
+                }
+                logger.info(
+                    f"BM25 strong match ({matched}/{len(set(content_words))} "
+                    f"content words) — skipped dense embedding."
+                )
+                return sparse_results
+
+        # 2. Dense Vector Retrieval (Top 10)
+        dense_started = time.time()
+        dense_results = vector_store.dense_search(query=clean_query, n_results=top_dense, doc_id=doc_id)
+        self.last_timing = {
+            "sparse_s": round(sparse_s, 3),
+            "dense_s": round(time.time() - dense_started, 3),
+            "dense_skipped": 0,
+        }
 
         # 3. Deduplicate and merge candidates
         seen_ids = set()
