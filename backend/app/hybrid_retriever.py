@@ -90,17 +90,31 @@ class HybridRetriever:
             return []
 
         doc_scores = bm25.get_scores(tokens)
-        # Get top-N score indices
-        top_indices = sorted(range(len(doc_scores)), key=lambda i: doc_scores[i], reverse=True)[:n_results]
+        # Rank by BM25 + keyword overlap. BM25Okapi IDF goes negative
+        # for terms in over half the chunks (small documents: the
+        # company name is everywhere), so raw scores were <= 0 and
+        # every sparse candidate was filtered out live — retrieval
+        # always paid the ~6s dense embedding (18 Dec 2026).
+        content_words = {
+            w for w in re.findall(r"[a-z0-9]+", query.lower())
+            if len(w) > 2 and w not in _STOPWORDS
+        }
+        ranked = []
+        for idx, chunk in enumerate(chunks):
+            text = (chunk.get("text") or "").lower()
+            matched = sum(1 for w in content_words if w in text)
+            if matched == 0 and float(doc_scores[idx]) <= 0:
+                continue
+            ranked.append((float(doc_scores[idx]) + matched, idx, matched))
+        ranked.sort(reverse=True)
 
         sparse_candidates = []
-        for idx in top_indices:
-            score = float(doc_scores[idx])
-            if score > 0:  # Only include if there is keyword match
-                chunk = chunks[idx].copy()
-                chunk["score"] = score
-                chunk["source"] = "sparse_bm25"
-                sparse_candidates.append(chunk)
+        for score, idx, matched in ranked[:n_results]:
+            chunk = chunks[idx].copy()
+            chunk["score"] = score
+            chunk["matched_words"] = matched
+            chunk["source"] = "sparse_bm25"
+            sparse_candidates.append(chunk)
 
         return sparse_candidates
 
