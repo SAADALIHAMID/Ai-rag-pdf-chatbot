@@ -448,23 +448,40 @@ class GroqLLMClient:
         else:
             messages = [{"role": "user", "content": prompt}]
 
-        try:
-            chat_completion = client.chat.completions.create(
-                messages=messages,
-                model=settings.GROQ_MODEL,
-                temperature=0.1,  # Low temperature for strict factual grounding & zero hallucination
-                max_tokens=2048,
-                stream=True,
-            )
+        # Fast model first (18 Dec 2026 speed fix): grounded document
+        # extraction does not need the 120b reasoning model, which
+        # took ~6.8s for a simple services question in Saad's demo.
+        # GROQ_FAST_MODEL is account-available; if it ever fails
+        # before streaming starts, fall back to the main model.
+        # NOTE: llama-3.1-8b-instant does NOT exist on this Groq
+        # account — never configure it here.
+        streamed_any = False
+        for use_model in (settings.GROQ_FAST_MODEL, settings.GROQ_MODEL):
+            try:
+                chat_completion = client.chat.completions.create(
+                    messages=messages,
+                    model=use_model,
+                    temperature=0.1,  # Low temperature for strict factual grounding & zero hallucination
+                    max_tokens=1024,
+                    stream=True,
+                )
 
-            for chunk in chat_completion:
-                content = chunk.choices[0].delta.content
-                if content:
-                    yield content
+                for chunk in chat_completion:
+                    content = chunk.choices[0].delta.content
+                    if content:
+                        streamed_any = True
+                        yield content
+                return
 
-        except Exception as e:
-            logger.error(f"Error invoking Groq API: {e}", exc_info=True)
-            yield f"\n[Groq API Error: {str(e)}]"
+            except Exception as e:
+                if streamed_any or use_model == settings.GROQ_MODEL:
+                    logger.error(f"Error invoking Groq API: {e}", exc_info=True)
+                    yield f"\n[Groq API Error: {str(e)}]"
+                    return
+                logger.warning(
+                    "Fast model %s unavailable (%s); falling back to %s",
+                    use_model, e, settings.GROQ_MODEL,
+                )
 
 # Global singleton
 llm_client = GroqLLMClient()

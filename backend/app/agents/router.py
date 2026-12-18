@@ -358,6 +358,23 @@ def _classify(
         or _explicit_web_request(question)
     ):
         return {"intent": "general_chat"}
+    # Fast path (Saad, 18 Dec 2026): a plain question with a document
+    # attached IS a document question — the override below already
+    # forced qa after paying for a reasoning-model classification
+    # call. Skip that call entirely unless the question clearly asks
+    # for a summary, a comparison, or fresh web facts. This was one
+    # of three serial LLM calls behind the 6.8s demo answer.
+    if doc_names and not (
+        "compar" in text
+        or " vs " in text
+        or "versus" in text
+        or "difference between" in text
+        or "summar" in text
+        or "tldr" in text
+        or "key points" in text
+        or _explicit_web_request(question)
+    ):
+        return {"intent": "qa"}
     system_prompt = ROUTER_SYSTEM_PROMPT
     if doc_names:
         system_prompt += _DOC_CONTEXT_SUFFIX.format(names=", ".join(doc_names))
@@ -369,6 +386,7 @@ def _classify(
             ],
             max_tokens=256,
             temperature=0.0,
+            model=settings.GROQ_FAST_MODEL,
         )
         text = raw.strip()
         text = re.sub(r"^```(?:json)?\s*", "", text)
@@ -450,7 +468,17 @@ def qa_node(state: AgentState) -> Dict[str, Any]:
             ]
         else:
             messages = [{"role": "user", "content": prompt}]
-        draft = llm_client.complete(messages, max_tokens=2048, temperature=0.1)
+        # Fast model (account-available, falls back to the main
+        # model in llm.py): document QA is grounded extraction from
+        # retrieved chunks, not open reasoning — the 120b reasoning
+        # model was the biggest slice of the 6.8s answer. The strict
+        # guardrail prompt + fact-checker still enforce honesty.
+        draft = llm_client.complete(
+            messages,
+            max_tokens=1024,
+            temperature=0.1,
+            model=settings.GROQ_FAST_MODEL,
+        )
     steps.append(
         _step("qa_agent", f"Answered from {len(chunks)} verified document chunk(s).")
     )

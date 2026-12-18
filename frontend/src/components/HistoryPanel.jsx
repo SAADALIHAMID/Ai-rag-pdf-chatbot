@@ -13,6 +13,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { listRuns, fetchRun, deleteRun, fetchJob } from '../services/api';
+import MarkdownText from './MarkdownText';
 
 /**
  * History — multi-agent parallel sessions.
@@ -170,11 +171,11 @@ function RunResult({ run }) {
     }
     return <p className="text-xs text-slate-500">CV run saved.</p>;
   }
-  // Agent chat + anything else: plain answer text.
+  // Agent chat + anything else: answer text, markdown rendered.
   return (
-    <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">
-      {result.answer || run.result_summary || 'Saved answer.'}
-    </p>
+    <div className="text-xs text-slate-700 leading-relaxed">
+      <MarkdownText text={result.answer || run.result_summary || 'Saved answer.'} />
+    </div>
   );
 }
 

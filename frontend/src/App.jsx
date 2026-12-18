@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X } from 'lucide-react';
+import { X, FileText, UploadCloud } from 'lucide-react';
 import Header from './components/Header';
 import FileUploader from './components/FileUploader';
 import ResearchPanel from './components/ResearchPanel';
@@ -245,7 +245,21 @@ export default function App() {
                 type="button"
                 role="tab"
                 aria-selected={sidebarTab === tab.id}
-                onClick={() => setSidebarTab(tab.id)}
+                onClick={() => {
+                  setSidebarTab(tab.id);
+                  // On phones the agent workspace is the centre pane:
+                  // close the slide-over so Research / CV / Scraper /
+                  // History actually show instead of hiding behind it.
+                  // Documents/Chats keep it open (upload + sessions
+                  // live in the sidebar).
+                  if (
+                    typeof window !== 'undefined' &&
+                    window.innerWidth < 1024 &&
+                    !['documents', 'chats'].includes(tab.id)
+                  ) {
+                    setIsSidebarOpen(false);
+                  }
+                }}
                 className={`min-w-0 px-1 py-2 rounded-lg text-xs font-semibold whitespace-nowrap truncate transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:scale-[0.98] ${
                   sidebarTab === tab.id
                     ? tab.active
@@ -271,13 +285,14 @@ export default function App() {
               can scroll up clear of the floating Tasks button, which
               sits fixed over the sidebar's bottom-left corner. */}
           <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 pb-[calc(3.5rem_+_env(safe-area-inset-bottom,0px))]">
-          {sidebarTab === 'research' ? (
-            <ResearchPanel />
-          ) : sidebarTab === 'cv' ? (
-            <CVAnalyzerPanel />
-          ) : sidebarTab === 'scraper' ? (
-            <ScraperPanel onSelectDoc={setActiveDoc} />
-          ) : sidebarTab === 'chats' ? (
+          {/* Sidebar always shows the upload area + uploaded files
+              (except Chats sessions), so the file is never hidden
+              when an agent tab is open. The agent workspace itself
+              renders in the CENTRE pane (below) — before 18 Dec the
+              centre always showed the old Documents answer while
+              Research/CV/Scraper forms sat in the sidebar, which
+              looked broken in Saad's demo recording. */}
+          {sidebarTab === 'chats' ? (
             <ChatSessionsPanel
               sessions={chatSessions}
               sessionsLoading={chatSessionsLoading}
@@ -286,8 +301,6 @@ export default function App() {
               onNewSession={() => handleSelectSession(null)}
               onDeleteSession={handleDeleteSession}
             />
-          ) : sidebarTab === 'history' ? (
-            <HistoryPanel />
           ) : (
             <FileUploader
               onUploadComplete={handleUploadComplete}
@@ -301,19 +314,70 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Center/Right Column: Fact-Grounding Chat Interface */}
-        <main className="main-card flex-1 flex flex-col min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-lg shadow-indigo-100/70 overflow-hidden relative">
-          <ChatWindow
-            activeDoc={activeDoc}
-            activeDocName={activeDocObj?.filename || 'Uploaded Document'}
-            onOpenCitations={handleOpenCitations}
-            isSidebarOpen={isSidebarOpen}
-            onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
-            onSummarize={setSummaryDoc}
-            activeSessionId={activeSessionId}
-            onSessionActivity={handleSessionActivity}
-            onNewSession={() => handleSelectSession(null)}
-          />
+        {/* Center/Right Column: the active agent's workspace.
+            Documents/Chats = chat; Research/CV/Scraper/History get
+            their own full centre pane that scrolls top to bottom,
+            so switching tabs never leaves a stale Documents answer
+            on screen. ChatWindow stays mounted (hidden) so chat
+            state survives tab switches. */}
+        <main className="main-card flex-1 flex flex-col min-w-0 min-h-0 bg-white rounded-2xl border border-slate-200/90 shadow-lg shadow-indigo-100/70 overflow-hidden relative">
+          {/* Uploaded-file bar: always visible above the chat, so
+              the active file (or the lack of one) is obvious even
+              when the sidebar is closed on a phone. */}
+          {['documents', 'chats'].includes(sidebarTab) && (
+            <div className="shrink-0 flex items-center gap-2 px-3 sm:px-4 py-2 border-b border-slate-100 bg-indigo-50/60">
+              <FileText className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span className="text-xs font-semibold text-slate-700 truncate min-w-0 flex-1">
+                {activeDocObj
+                  ? `Uploaded file: ${activeDocObj.filename}`
+                  : 'No file uploaded yet — upload a PDF to ask questions about it'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarTab('documents');
+                  setIsSidebarOpen(true);
+                }}
+                className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <UploadCloud className="w-3.5 h-3.5" />
+                {activeDocObj ? 'Change file' : 'Upload file'}
+              </button>
+            </div>
+          )}
+
+          <div
+            className={
+              ['documents', 'chats'].includes(sidebarTab)
+                ? 'flex-1 min-h-0 flex flex-col'
+                : 'hidden'
+            }
+          >
+            <ChatWindow
+              activeDoc={activeDoc}
+              activeDocName={activeDocObj?.filename || 'No document uploaded yet'}
+              onOpenCitations={handleOpenCitations}
+              isSidebarOpen={isSidebarOpen}
+              onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
+              onSummarize={setSummaryDoc}
+              activeSessionId={activeSessionId}
+              onSessionActivity={handleSessionActivity}
+              onNewSession={() => handleSelectSession(null)}
+            />
+          </div>
+
+          {!['documents', 'chats'].includes(sidebarTab) && (
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              <div className="w-full max-w-3xl mx-auto p-3 sm:p-5 pb-[calc(4rem_+_env(safe-area-inset-bottom,0px))]">
+                {sidebarTab === 'research' && <ResearchPanel />}
+                {sidebarTab === 'cv' && <CVAnalyzerPanel />}
+                {sidebarTab === 'scraper' && (
+                  <ScraperPanel onSelectDoc={setActiveDoc} />
+                )}
+                {sidebarTab === 'history' && <HistoryPanel />}
+              </div>
+            </div>
+          )}
         </main>
       </div>
 

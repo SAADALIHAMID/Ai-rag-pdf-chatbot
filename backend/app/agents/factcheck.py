@@ -23,6 +23,7 @@ import logging
 import re
 from typing import Any, Dict, List
 
+from app.config import settings
 from app.llm import llm_client
 
 logger = logging.getLogger(__name__)
@@ -174,8 +175,12 @@ def fact_check(
                     ),
                 },
             ],
-            max_tokens=2048,
+            # Fast model with main-model fallback (llm.py): claim
+            # judging is a bounded classification, and this call sat
+            # serially behind every document answer (18 Dec speed fix).
+            max_tokens=1024,
             temperature=0.0,
+            model=settings.GROQ_FAST_MODEL,
         )
     except Exception as e:
         logger.warning(f"Fact-check call failed: {e}")

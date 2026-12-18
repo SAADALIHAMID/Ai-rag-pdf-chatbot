@@ -174,8 +174,11 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
     return <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">DOC</span>;
   };
 
+  // No h-full / internal clipping: the sidebar is one scroll
+  // container, so scrolling down shows upload, URL scraper and
+  // every uploaded file — nothing hidden below a fold.
   return (
-    <div className="h-full flex flex-col gap-3.5">
+    <div className="flex flex-col gap-3.5">
       
       {/* 1. Drag & Drop Card */}
       <div className="ui-card-tint ui-tint-indigo flex flex-col shrink-0">
@@ -378,7 +381,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
       </div>
 
       {/* 2. Documents Registry List */}
-      <div className="ui-card-tint ui-tint-indigo flex-1 flex flex-col min-h-0 overflow-hidden">
+      <div className="ui-card-tint ui-tint-indigo flex flex-col">
         <div className="ui-panel-head mb-3 shrink-0">
           <div className="ui-panel-icon ui-ico-emerald">
             <Database className="w-4 h-4" />
@@ -394,7 +397,7 @@ export default function FileUploader({ onUploadComplete, activeDoc, onSelectDoc,
         </div>
 
         {/* Documents Cards */}
-        <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+        <div className="space-y-2 pr-1">
           {documentsLoading ? (
             // Skeleton rows while the first fetch is in flight — the empty
             // state only renders after a completed empty fetch.

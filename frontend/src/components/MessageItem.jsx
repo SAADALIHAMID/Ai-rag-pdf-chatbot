@@ -13,6 +13,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { voiceEngine } from '../services/voice';
+import MarkdownText from './MarkdownText';
 
 export default function MessageItem({ message, onOpenCitations }) {
   const [copied, setCopied] = useState(false);
@@ -66,11 +67,9 @@ export default function MessageItem({ message, onOpenCitations }) {
               {isUser ? 'You' : 'DocuMind Verified AI'}
             </span>
             {message.timestamp && <span>{message.timestamp}</span>}
-            {message.retrievalTime && (
-              <span className="text-[10px] font-mono font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200/70">
-                {message.retrievalTime}s latency
-              </span>
-            )}
+            {/* Latency badge removed (18 Dec 2026): "6.819s latency"
+                on every answer looked broken in Saad's demo video.
+                Timing stays available internally via citations. */}
           </div>
 
           {/* Main Bubble Card */}
@@ -82,10 +81,14 @@ export default function MessageItem({ message, onOpenCitations }) {
             }`}
           >
             {/* Answer Text */}
-            <div className="whitespace-pre-wrap break-words max-w-none text-xs sm:text-sm">
+            <div className="break-words max-w-none text-xs sm:text-sm">
               {message.content ? (
                 <>
-                  {message.content}
+                  {isUser ? (
+                    <span className="whitespace-pre-wrap">{message.content}</span>
+                  ) : (
+                    <MarkdownText text={message.content} />
+                  )}
                   {message.isStreaming && (
                     <span
                       aria-hidden="true"

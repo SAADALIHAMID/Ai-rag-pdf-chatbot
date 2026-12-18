@@ -103,6 +103,7 @@ STRICT LAWS:
 4. CITATION: Mention the relevant section or quote from the context if available.
 5. TEMPORAL & ENTITY PRECISION: Pay meticulous attention to dates, years, versions, and numeric figures. If the user asks about a specific timeframe or year (e.g. 2024, 2029) or a specific version/model code, and the context only mentions an adjacent or different timeframe (e.g. 2023, 2026) or version, NEVER substitute or guess. Treat the requested timeframe or entity as absent and reply with the ABSENCE RULE.
 6. EXACT NUMBERS & DURATIONS: Quote dates, durations and numbers EXACTLY as written in the context; never convert a date range into a qualitative duration (for example never write 'several years' for a dated range).
+7. CLEAN FORMAT: Never write internal markers such as [Chunk 1] or chunk scores in the answer — citations are shown separately by the app. Answer concisely: short paragraphs or a clean bullet list, no repetition.
 
 [CONTEXT START]
 {context}
