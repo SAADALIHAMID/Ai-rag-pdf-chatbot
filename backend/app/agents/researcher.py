@@ -291,6 +291,7 @@ async def run_research(
     # Included in the report under "pages" — internal, not shown as a
     # section by the frontend.
     fetched_pages: List[Dict[str, str]] = []
+    fetched_urls: set = set()
 
     # Deterministic first search: the first search runs straight from
     # code, never through an LLM tool call — a malformed tool-call JSON
@@ -409,6 +410,18 @@ async def run_research(
                 yield {"type": "step", "step": f"Searching the web for '{q}'…"}
             elif name == "fetch_page":
                 url = str(arguments.get("url", "") or "").strip()
+                if url in fetched_urls:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": (
+                                "That page was already read in this run. "
+                                "Use the earlier result or stop calling tools."
+                            ),
+                        }
+                    )
+                    continue
                 if pages_read >= settings.RESEARCH_MAX_PAGES:
                     result = (
                         f"Page limit reached ({settings.RESEARCH_MAX_PAGES} "
@@ -423,6 +436,7 @@ async def run_research(
                     )
                     continue
                 pages_read += 1
+                fetched_urls.add(url)
                 if url and url not in seen_urls:
                     seen_urls.append(url)
                 yield {"type": "step", "step": f"Reading {_domain(url)}…"}
@@ -488,8 +502,14 @@ async def run_research(
                 {
                     "role": "user",
                     "content": (
-                        f"Write the research report for: {query}\n\n"
-                        f"--- WEB EVIDENCE ---\n{evidence}\n--- END ---"
+                        f"Write the research report for: {query}"
+                        + (
+                            f"\nUser context / what they actually asked: "
+                            f"{context.strip()}"
+                            if context and context.strip()
+                            else ""
+                        )
+                        + f"\n\n--- WEB EVIDENCE ---\n{evidence}\n--- END ---"
                     ),
                 },
             ],

@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     # and Tavily is only used when DuckDuckGo fails or is rate-limited.
     TAVILY_API_KEY: str = ""
     # Maximum web pages the researcher reads per research job.
-    RESEARCH_MAX_PAGES: int = 5
+    RESEARCH_MAX_PAGES: int = 3
 
     # Website scraper service (Saad's Node + Puppeteer tool, its own
     # Render service from SAADALIHAMID/scrapax_tool). DocuMind's
