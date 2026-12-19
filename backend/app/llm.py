@@ -45,6 +45,21 @@ def is_tool_call_json_error(error: Exception) -> bool:
     if status == 429:
         return False
     text = str(error).lower()
+    # Groq rejects a bad tool call in several shapes: invalid JSON
+    # arguments, code "tool_use_failed" ("Failed to call a function"),
+    # and schema validation of the arguments. All are the model
+    # emitting a call the provider would not accept, and all are
+    # worth one retry with the strict-JSON hint.
+    if any(
+        marker in text
+        for marker in (
+            "tool_use_failed",
+            "failed to call a function",
+            "tool call validation",
+            "failed_generation",
+        )
+    ):
+        return status in (None, 400) or "400" in text
     if "tool call" not in text:
         return False
     if "json" not in text and "parse" not in text:

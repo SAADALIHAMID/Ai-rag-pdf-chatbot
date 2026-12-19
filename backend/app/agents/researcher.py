@@ -37,7 +37,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from urllib.parse import urlparse
 
 from app.config import settings
-from app.llm import is_tool_call_json_error, llm_client
+from app.llm import llm_client
 from app.tools.web_search import fetch_page, search_web
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,12 @@ MAX_TOOL_ROUNDS = 6
 RESEARCH_MAX_SEARCHES = 8
 # Cap the evidence handed to the synthesis call so the prompt stays small.
 EVIDENCE_MAX_CHARS = 14000
+# Cap each tool result fed back into the tool-loop message history.
+# fetch_page can return 20,000 chars; a few pages plus search results
+# in the history push the next Groq call over the free-tier per-minute
+# token budget, and the provider then rejects the call mid-run
+# (19 Dec 2026: research died after reading one page + 3 searches).
+TOOL_RESULT_MAX_CHARS = 4000
 
 RESEARCH_TOOLS = [
     {
@@ -214,15 +220,16 @@ async def _run_tool(name: str, arguments: Dict[str, Any]) -> str:
         if not results:
             return f"No web results found for {query!r}."
         lines = [
-            f"- {r['title']} | {r['link']} | {r['snippet']}" for r in results
+            f"- {r['title']} | {r['link']} | {r['snippet'][:300]}"
+            for r in results
         ]
-        return "Search results:\n" + "\n".join(lines)
+        return ("Search results:\n" + "\n".join(lines))[:TOOL_RESULT_MAX_CHARS]
     if name == "fetch_page":
         url = str(arguments.get("url", "") or "").strip()
         text = await asyncio.to_thread(fetch_page, url)
         if not text:
             return f"Could not read the page at {url}."
-        return f"Page {url}:\n{text}"
+        return f"Page {url}:\n{text}"[:TOOL_RESULT_MAX_CHARS]
     return f"Unknown tool: {name}"
 
 
@@ -303,15 +310,32 @@ async def run_research(
             f"- {r['title']} | {r['link']} | {r['snippet']}"
             for r in first_results
         ]
-        evidence_parts.append("Search results:\n" + "\n".join(lines))
+        first_block = ("Search results:\n" + "\n".join(lines))[
+            :TOOL_RESULT_MAX_CHARS
+        ]
+        evidence_parts.append(first_block)
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"A first web search for '{first_query}' already "
+                    f"returned these results:\n{first_block}\n\n"
+                    "Use them. Only search again for a specific missing "
+                    "detail (reviews, prices, competitors), or open a "
+                    "page above with fetch_page. Do not repeat this "
+                    "search. When you have enough, stop calling tools."
+                ),
+            }
+        )
         for r in first_results:
             if r["link"] and r["link"] not in seen_urls:
                 seen_urls.append(r["link"])
 
-    # If the tool loop dies on a tool-call JSON error, the run falls
-    # back to the deterministic search evidence (see the except around
-    # complete_with_tools below) instead of crashing. Any other error
-    # (e.g. a missing GROQ_API_KEY) still propagates.
+    # If the tool loop dies on a provider error, the run falls back to
+    # the evidence gathered so far (see the except around
+    # complete_with_tools below) instead of crashing. Only a missing
+    # GROQ_API_KEY still propagates — that is a config error, not a
+    # search failure, and synthesis would fail the same way.
     tool_loop_failed = False
     search_budget_exhausted = False
     for _round in range(MAX_TOOL_ROUNDS):
@@ -320,23 +344,24 @@ async def run_research(
                 llm_client.complete_with_tools,
                 messages=messages,
                 tools=RESEARCH_TOOLS,
-                max_tokens=2048,
+                max_tokens=1024,
                 temperature=0.1,
             )
         except Exception as e:
-            if is_tool_call_json_error(e):
-                # The model kept emitting invalid tool-call JSON even
-                # after the retry inside complete_with_tools — fall
-                # back to the deterministic search evidence instead of
-                # crashing the run.
-                tool_loop_failed = True
-                logger.warning(
-                    "Research tool loop aborted (%s); falling back to "
-                    "the direct search evidence.",
-                    e,
-                )
-                break
-            raise
+            if "GROQ_API_KEY is not configured" in str(e):
+                raise
+            # Provider rejected the tool call (invalid tool-call JSON,
+            # tool_use_failed, schema validation, rate limit after
+            # retries, ...) — fall back to the evidence gathered so
+            # far and still write the report instead of crashing the
+            # run with a generic error after successful searches.
+            tool_loop_failed = True
+            logger.warning(
+                "Research tool loop aborted (%s); falling back to "
+                "the evidence gathered so far.",
+                e,
+            )
+            break
         tool_calls = reply.get("tool_calls") or []
         if not tool_calls:
             break

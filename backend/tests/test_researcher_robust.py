@@ -350,3 +350,38 @@ def test_research_endpoint_never_leaks_groq_dump(monkeypatch):
     assert "The research agent hit an error while searching. Please try again." in resp.text
     assert "failed_generation" not in resp.text
     assert "Error code" not in resp.text
+
+
+class _ToolUseFailedError(Exception):
+    """Groq 400 tool_use_failed — no 'json' in the text, so the old
+    JSON-only fallback re-raised it and killed the run (19 Dec 2026:
+    'dentist / give me top 5 pakistan restaurant' died after several
+    successful searches with the generic UI error)."""
+
+    status_code = 400
+
+    def __init__(self):
+        super().__init__(
+            "Error code: 400 - {'error': {'message': 'Failed to call a "
+            "function. Please adjust your prompt.', 'code': "
+            "'tool_use_failed', 'failed_generation': '...'}}"
+        )
+
+
+def test_researcher_completes_when_tool_use_failed(monkeypatch):
+    """A non-JSON provider tool-call rejection still yields a report
+    from the evidence gathered so far, never the generic error."""
+    _mock_search(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "complete_with_tools",
+        lambda messages, tools, max_tokens=1024, temperature=0.1: (_ for _ in ()).throw(
+            _ToolUseFailedError()
+        ),
+    )
+    events = list(
+        asyncio.run(_collect("dentist", "give me top 5 pakistan restaurant"))
+    )
+    report = next(e["report"] for e in events if e["type"] == "report")
+    assert report["sources"]
+    assert events[-1]["type"] == "done"
