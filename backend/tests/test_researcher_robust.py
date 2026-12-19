@@ -119,7 +119,7 @@ def _mock_search(monkeypatch, results=FAKE_RESULTS):
     monkeypatch.setattr(
         llm_client,
         "complete",
-        lambda messages, max_tokens=2048, temperature=0.1: FAKE_REPORT_JSON,
+        lambda messages, max_tokens=2048, temperature=0.1, **kw: FAKE_REPORT_JSON,
     )
 
 
@@ -180,7 +180,7 @@ def test_researcher_report_from_evidence_when_synthesis_fails(monkeypatch):
     monkeypatch.setattr(
         llm_client,
         "complete",
-        lambda messages, max_tokens=2048, temperature=0.1: (_ for _ in ()).throw(
+        lambda messages, max_tokens=2048, temperature=0.1, **kw: (_ for _ in ()).throw(
             RuntimeError("Groq returned an empty response.")
         ),
     )

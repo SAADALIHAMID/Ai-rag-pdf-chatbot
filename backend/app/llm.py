@@ -189,6 +189,7 @@ class GroqLLMClient:
         max_tokens: int = 1024,
         temperature: float = 0.1,
         model: Optional[str] = None,
+        json_mode: bool = False,
     ) -> str:
         """
         Single non-streaming completion via the configured Groq model.
@@ -217,6 +218,11 @@ class GroqLLMClient:
                         temperature=temperature,
                         max_tokens=budget,
                         stream=False,
+                        **(
+                            {"response_format": {"type": "json_object"}}
+                            if json_mode
+                            else {}
+                        ),
                     )
                 )
             except Exception as e:

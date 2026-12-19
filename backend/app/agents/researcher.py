@@ -129,7 +129,12 @@ SYSTEM_PROMPT = (
 
 SYNTHESIS_SYSTEM_PROMPT = (
     "You write structured research reports from web evidence. Use ONLY the "
-    "evidence below. Quote numbers, prices, dates and ratings exactly as "
+    "evidence below. If the topic and the user's context ask for "
+    "different things, report on what the user actually asked for in "
+    "the context — the evidence was gathered for that. When the "
+    "evidence names relevant places, items or facts, put them in the "
+    "overview and competitors; do not write 'Not found' while the "
+    "evidence contains the answer. Quote numbers, prices, dates and ratings exactly as "
     "written. If a section has no evidence, write \"Not found\" for it. "
     "Every source you list must be a URL from the evidence — never invent "
     "a link. Reply with JSON only, no markdown fences, no extra text. The "
@@ -173,7 +178,9 @@ def _parse_report_json(raw: str) -> Dict[str, Any]:
     parsed: Dict[str, Any] = {}
     if start != -1 and end > start:
         try:
-            parsed = json.loads(text[start : end + 1])
+            # strict=False tolerates raw control characters inside
+            # strings, which the model sometimes emits in long reports.
+            parsed = json.loads(text[start : end + 1], strict=False)
         except json.JSONDecodeError:
             parsed = {}
     if not isinstance(parsed, dict):
@@ -515,6 +522,7 @@ async def run_research(
             ],
             max_tokens=2048,
             temperature=0.1,
+            json_mode=True,
         )
     except Exception as e:
         logger.warning(

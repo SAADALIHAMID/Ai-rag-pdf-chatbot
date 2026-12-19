@@ -278,7 +278,7 @@ def _fake_tool_loop(monkeypatch):
         llm_client, "complete_with_tools", fake_complete_with_tools
     )
     monkeypatch.setattr(
-        llm_client, "complete", lambda messages, max_tokens=2048, temperature=0.1: FAKE_REPORT_JSON
+        llm_client, "complete", lambda messages, max_tokens=2048, temperature=0.1, **kw: FAKE_REPORT_JSON
     )
     return calls
 
@@ -343,7 +343,7 @@ def test_researcher_respects_page_cap(monkeypatch):
 
     monkeypatch.setattr(llm_client, "complete_with_tools", fake_tools)
     monkeypatch.setattr(
-        llm_client, "complete", lambda messages, max_tokens=2048, temperature=0.1: FAKE_REPORT_JSON
+        llm_client, "complete", lambda messages, max_tokens=2048, temperature=0.1, **kw: FAKE_REPORT_JSON
     )
     events = list(asyncio.run(_collect(monkeypatch)))
     report = next(e["report"] for e in events if e["type"] == "report")
